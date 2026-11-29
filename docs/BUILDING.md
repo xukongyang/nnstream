@@ -70,7 +70,17 @@ nnstream-host.exe --set-autostart 0      # Disable boot autostart (1 = enable)
 
 ---
 
-## 4. Icons & Unified Release Script
+## 4. Windows Client (Windows → Windows)
+
+Uses the same toolchain as the host (Visual Studio 2022 C++, CMake, Ninja).
+
+- Build: `client-win\build.bat` (Release) — output `client-win\build\nnstream-client.exe`.
+- Unit tests: `client-win\build\nn_client_tests.exe`.
+- `nnstream-client.exe` is a standalone portable binary (static CRT, no installer, no third-party dependencies).
+
+---
+
+## 5. Icons & Unified Release Script
 
 ```bash
 # Regenerate AppIcon.icns and 32-bit RGBA nnstream.ico from assets/icon/ masters

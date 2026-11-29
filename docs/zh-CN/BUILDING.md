@@ -70,7 +70,17 @@ nnstream-host.exe --set-autostart 0      # 关闭开机自启（1 为开启）
 
 ---
 
-## 4. 图标重生成与双端一键发布
+## 4. 构建 Windows 客户端（Windows → Windows）
+
+与主机端使用同一套工具链（Visual Studio 2022 C++、CMake、Ninja）。
+
+- 构建：`client-win\build.bat`（Release），产物 `client-win\build\nnstream-client.exe`。
+- 单元测试：`client-win\build\nn_client_tests.exe`。
+- `nnstream-client.exe` 为绿色单文件程序（静态 CRT，无需安装，无第三方依赖）。
+
+---
+
+## 5. 图标重生成与双端一键发布
 
 ```bash
 # 修改 assets/icon/ 下 1024px 主图后，重新生成 AppIcon.icns 与 32-bit nnstream.ico

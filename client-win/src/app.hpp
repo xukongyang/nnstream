@@ -1,0 +1,34 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+namespace nn::client {
+
+// Everything the launcher can take from the command line. Values are parsed only; range
+// checks belong to whichever mode consumes them.
+struct LaunchOptions {
+    enum class Mode { kVersion, kHeadless, kDirect, kGui };
+    Mode mode = Mode::kGui;                 // --version / --headless / --connect <addr> / default
+    std::string host;                       // --host <addr> (headless) or --connect <addr>
+    int seconds = 5;                        // --seconds N (headless run length)
+    bool no_input = false;                  // --no-input
+    bool start_windowed = false;            // --windowed
+    bool use_virtual_display = false;       // --vdd
+    bool audio_enabled = true;              // --no-audio
+    uint16_t width = 1920, height = 1080;   // --width / --height
+    uint16_t fps = 60, fec_percent = 10;    // --fps / --fec
+    uint32_t bitrate_kbps = 30000;          // --bitrate-mbps (x1000)
+    std::wstring error;                     // non-empty = an argument was invalid
+};
+
+// The single line printed by --version, e.g. "nnStream Client 0.2.1".
+std::string VersionLine();
+
+// argv[0] is skipped. On an invalid argument, error carries a user-facing Chinese message.
+LaunchOptions ParseCommandLine(int argc, wchar_t** argv);
+
+// Prints VersionLine() to stdout and returns 0.
+int RunVersion();
+
+} // namespace nn::client

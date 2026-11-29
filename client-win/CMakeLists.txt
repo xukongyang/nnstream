@@ -17,6 +17,7 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../shared ${CMAKE_BINARY_DIR}/share
 # Pure-logic and session modules shared by the GUI executable and the unit tests.
 add_library(nnstream_client_core STATIC
     src/cli.cpp
+    src/input.cpp
     src/json_min.cpp
     src/layout.cpp
     src/messages.cpp

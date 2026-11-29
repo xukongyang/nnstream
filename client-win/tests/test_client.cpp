@@ -1,6 +1,7 @@
 #include "app.hpp"
 #include "audio_jitter.hpp"
 #include "fake_host.hpp"
+#include "input.hpp"
 #include "json_min.hpp"
 #include "layout.hpp"
 #include "messages.hpp"
@@ -1272,6 +1273,70 @@ void JitterBufferReset() {
     NN_CHECK(jb.Read(out.data(), 240) == 0);
 }
 
+void MapToRemoteCoversPictureRect() {
+    const RECT picture{100, 50, 1100, 610};
+    const auto top_left = nn::client::MapToRemote({100, 50}, picture);
+    NN_CHECK(top_left.has_value());
+    NN_CHECK(top_left->x == 0 && top_left->y == 0);
+
+    const auto bottom_inside = nn::client::MapToRemote({1099, 609}, picture);
+    NN_CHECK(bottom_inside.has_value());
+    NN_CHECK(bottom_inside->x >= 65000 && bottom_inside->y >= 65000);
+
+    const auto centre = nn::client::MapToRemote({600, 330}, picture);
+    NN_CHECK(centre.has_value());
+    NN_CHECK(centre->x >= 32000 && centre->x <= 33500);
+    NN_CHECK(centre->y >= 32000 && centre->y <= 33500);
+}
+
+void MapToRemoteRejectsLetterbox() {
+    const RECT picture{100, 50, 1100, 610};
+    // The rect is half-open: [left, right), [top, bottom). Anything outside maps nowhere —
+    // those are the letterbox bars, and the host must not see the cursor jump there.
+    for (const POINT off : {POINT{99, 50}, POINT{100, 49}, POINT{1100, 330}, POINT{600, 610}}) {
+        NN_CHECK_MSG(!nn::client::MapToRemote(off, picture).has_value(), "point outside the picture");
+    }
+}
+
+void HeldKeysReleasesEverythingOnce() {
+    nn::client::HeldKeys held;
+    held.KeyDown(0x1E, 'A', false);
+    held.KeyDown(0x48, VK_UP, true);
+    held.ButtonDown(nn::proto::kMouseLeft);
+
+    const auto key_events = held.TakeReleasedKeyEvents(100);
+    NN_CHECK(key_events.size() == 2);
+    NN_CHECK(key_events[0].scancode == 0x1E && key_events[0].vk_code == 'A' && key_events[0].extended == 0 &&
+             key_events[0].pressed == 0 && key_events[0].seq == 100);
+    NN_CHECK(key_events[1].scancode == 0x48 && key_events[1].vk_code == VK_UP && key_events[1].extended == 1 &&
+             key_events[1].pressed == 0 && key_events[1].seq == 101);
+
+    const auto buttons = held.TakeReleasedButtons();
+    NN_CHECK(buttons.size() == 1 && buttons[0] == nn::proto::kMouseLeft);
+
+    // Both queues are cleared: a second take is empty, so keys are never double-released.
+    NN_CHECK(held.TakeReleasedKeyEvents(200).empty());
+    NN_CHECK(held.TakeReleasedButtons().empty());
+}
+
+void HeldKeysForgetsReleasedKey() {
+    nn::client::HeldKeys held;
+    held.KeyDown(0x1E, 'A', false);
+    held.KeyUp(0x1E, 'A', false);
+    NN_CHECK(held.TakeReleasedKeyEvents(1).empty());
+}
+
+void HotkeysNeedCtrlAndAlt() {
+    NN_CHECK(nn::client::IsOverlayHotkey(true, true, VK_HOME));
+    NN_CHECK(!nn::client::IsOverlayHotkey(false, true, VK_HOME));
+    NN_CHECK(!nn::client::IsOverlayHotkey(true, false, VK_HOME));
+    NN_CHECK(!nn::client::IsOverlayHotkey(true, true, VK_END));
+    NN_CHECK(nn::client::IsFullscreenHotkey(true, true, VK_RETURN));
+    NN_CHECK(!nn::client::IsFullscreenHotkey(true, false, VK_RETURN));
+    NN_CHECK(!nn::client::IsFullscreenHotkey(false, true, VK_RETURN));
+    NN_CHECK(!nn::client::IsFullscreenHotkey(true, true, VK_HOME));
+}
+
 void JsonParsesEscapes() {
     const auto v = nn::json::Value::Parse(R"({"k":"a\/b\\c\"d\be\ff\ng\rh\ti\u4e2d\ud83d\ude00"})");
     NN_CHECK(v.has_value());
@@ -1324,6 +1389,11 @@ int main(int argc, char** argv) {
     NN_RUN_TEST(JitterBufferPreservesOrder);
     NN_RUN_TEST(JitterBufferDropsOldestWhenOverflowing);
     NN_RUN_TEST(JitterBufferReset);
+    NN_RUN_TEST(MapToRemoteCoversPictureRect);
+    NN_RUN_TEST(MapToRemoteRejectsLetterbox);
+    NN_RUN_TEST(HeldKeysReleasesEverythingOnce);
+    NN_RUN_TEST(HeldKeysForgetsReleasedKey);
+    NN_RUN_TEST(HotkeysNeedCtrlAndAlt);
     NN_RUN_TEST(VideoFrameIsReassembled);
     NN_RUN_TEST(LostShardTriggersIdrRequest);
     NN_RUN_TEST(AudioFrameIsDelivered);

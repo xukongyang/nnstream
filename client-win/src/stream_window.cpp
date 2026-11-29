@@ -1,5 +1,6 @@
 #include "app.hpp"
 #include "audio_sink.hpp"
+#include "input.hpp"
 #include "layout.hpp"
 #include "stream_window.hpp"
 #include "messages.hpp"
@@ -88,6 +89,13 @@ private:
 
 // Defined outside the anonymous namespace so it is the same entity the header declares.
 struct StreamWindow::Impl {
+    // Overlay button ids, in panel order.
+    static constexpr int kBtnResume = 1;
+    static constexpr int kBtnToggleFullscreen = 2;
+    static constexpr int kBtnDisconnect = 3;
+    static constexpr int kBtnToggleStats = 4;
+    static constexpr UINT kStatsTimerId = 1;
+
     HWND hwnd = nullptr;
     HINSTANCE instance = nullptr;
     StreamWindowOptions options;
@@ -100,6 +108,17 @@ struct StreamWindow::Impl {
     std::thread video_thread;
     bool window_tracking = true; // first window-mode resize adjusts the window to the picture
 
+    InputSource input;
+    HeldKeys held;
+    bool forwarding = false;   // keyboard/mouse go to the host
+    bool overlay_visible = false;
+    bool show_stats = false;
+    bool fullscreen = false;
+    RECT windowed_rect{};      // window-mode geometry to restore after fullscreen
+    OverlayState overlay;      // last applied state
+    UINT picture_w = 0;        // from the decoder; drives the picture rect
+    UINT picture_h = 0;
+
     void VideoThread() {
         std::string error;
         // COM and Media Foundation are thread-bound: the decoder is created here and never
@@ -109,8 +128,8 @@ struct StreamWindow::Impl {
             return;
         }
 
-        UINT picture_w = 0;
-        UINT picture_h = 0;
+        UINT last_w = 0;
+        UINT last_h = 0;
         while (!queue.cancelled()) {
             VideoFrame frame;
             if (!queue.Pop(frame, 200)) continue;
@@ -123,10 +142,11 @@ struct StreamWindow::Impl {
             const DecodeStatus status = decoder.Submit(frame.data.data(), frame.data.size(), is_idr, texture, w, h,
                                                        decode_ms, submit_error);
             if (status == DecodeStatus::kGotFrame) {
-                if (w != picture_w || h != picture_h) {
-                    picture_w = w;
-                    picture_h = h;
+                if (w != last_w || h != last_h) {
+                    last_w = w;
+                    last_h = h;
                     OnPictureSizeChanged(w, h);
+                    ApplyOverlay(); // re-centre the panel for the new window size
                 }
                 if (!renderer.PresentFrame(texture.Get(), w, h, error)) {
                     Finish(L"画面呈现失败：" + Utf8ToWide(error));
@@ -139,6 +159,146 @@ struct StreamWindow::Impl {
                 session->RequestIdr();
             }
             texture = nullptr; // hand the surface back immediately
+        }
+    }
+
+    // ---- Overlay and fullscreen ----
+
+    void ApplyOverlay() {
+        OverlayState state;
+        state.visible = overlay_visible;
+        state.show_stats = show_stats;
+        if (overlay_visible) {
+            state.buttons = {{kBtnResume, L"继续串流", {}},
+                             {kBtnToggleFullscreen, fullscreen ? L"切换全屏" : L"退出全屏", {}},
+                             {kBtnDisconnect, L"断开连接", {}},
+                             {kBtnToggleStats, L"显示统计", {}}};
+        }
+        if (!forwarding && options.enable_input) state.hint = L"点击此处继续控制远端";
+        state.stats_text = StatsText();
+        overlay = state;
+        renderer.SetOverlay(state);
+        std::string overlay_error;
+        renderer.Present(overlay_error); // must show even without a new frame arriving
+    }
+
+    std::wstring StatsText() const {
+        if (!session) return std::wstring();
+        const auto stats = session->StatsSnapshot();
+        wchar_t lines[256];
+        swprintf_s(lines, L"FPS %5.1f\n码率 %5.1f Mbps\nRTT %5.1f ms\n解码 %4.1f ms\n丢帧 %llu\nFEC 恢复 %llu",
+                   stats.fps, stats.bitrate_mbps, stats.rtt_ms, stats.decode_ms,
+                   static_cast<unsigned long long>(stats.dropped_frames),
+                   static_cast<unsigned long long>(stats.fec_recovered_stripes));
+        return lines;
+    }
+
+    void ToggleOverlay() {
+        overlay_visible = !overlay_visible;
+        if (overlay_visible) ReleaseAllToHost(); // nothing stays held while the overlay eats input
+        ApplyOverlay();
+    }
+
+    void SetFullscreen(bool full) {
+        if (fullscreen == full) return;
+        if (full) {
+            WINDOWPLACEMENT placement{sizeof(placement)};
+            GetWindowPlacement(hwnd, &placement);
+            windowed_rect = placement.rcNormalPosition;
+            HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO info{sizeof(info)};
+            GetMonitorInfoW(monitor, &info);
+            SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+            SetWindowPos(hwnd, HWND_TOP, info.rcMonitor.left, info.rcMonitor.top,
+                         info.rcMonitor.right - info.rcMonitor.left, info.rcMonitor.bottom - info.rcMonitor.top,
+                         SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+        } else {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+            RECT adjusted{};
+            AdjustWindowRect(&adjusted, WS_OVERLAPPEDWINDOW, FALSE);
+            SetWindowPos(hwnd, nullptr, windowed_rect.left, windowed_rect.top,
+                         windowed_rect.right - windowed_rect.left + (adjusted.right - adjusted.left),
+                         windowed_rect.bottom - windowed_rect.top + (adjusted.bottom - adjusted.top),
+                         SWP_FRAMECHANGED | SWP_NOZORDER);
+        }
+        fullscreen = full;
+        ApplyOverlay();
+    }
+
+    // ---- Input state machine ----
+
+    // Sends release events for everything the host still sees as held, then stops forwarding.
+    void ReleaseAllToHost() {
+        if (!session) return;
+        uint32_t seq = 1;
+        for (const auto& packet : held.TakeReleasedKeyEvents(seq)) {
+            session->SendKey(packet.scancode, packet.vk_code, false, packet.extended != 0);
+        }
+        for (const uint8_t button : held.TakeReleasedButtons()) session->SendMouseButton(button, false);
+        forwarding = false;
+    }
+
+    // The whole gate for host-directed input, in one place.
+    InputContext MakeInputContext() {
+        InputContext ctx;
+        ctx.session = session;
+        ctx.hwnd = hwnd;
+        ctx.picture = renderer.PictureRect();
+        ctx.forward = options.enable_input && forwarding && !overlay_visible && GetForegroundWindow() == hwnd;
+        ctx.hotkey_handler = [this](int hotkey) {
+            switch (hotkey) {
+                case kHotkeyOverlay:
+                    ToggleOverlay();
+                    return true;
+                case kHotkeyFullscreen:
+                    SetFullscreen(!fullscreen);
+                    return true;
+                case kHotkeyOverlayClose:
+                    if (!overlay_visible) return false; // Esc belongs to the host
+                    ToggleOverlay();
+                    return true;
+                default:
+                    return false;
+            }
+        };
+        return ctx;
+    }
+
+    bool CursorOnPicture() const {
+        const RECT picture = renderer.PictureRect();
+        POINT cursor{};
+        if (!GetCursorPos(&cursor) || !ScreenToClient(hwnd, &cursor)) return false;
+        return PtInRect(&picture, cursor) != FALSE;
+    }
+
+    void HandleOverlayClick(LPARAM lparam) {
+        // GET_X/Y_LPARAM live in windowsx.h; the two-line conversion is the same thing.
+        const POINT pt{static_cast<LONG>(static_cast<short>(LOWORD(lparam))),
+                       static_cast<LONG>(static_cast<short>(HIWORD(lparam)))};
+        for (const OverlayButton& button : overlay.buttons) {
+            const RECT area = button.rect;
+            if (PtInRect(&area, pt)) {
+                switch (button.id) {
+                    case kBtnResume:
+                        ToggleOverlay();
+                        break;
+                    case kBtnToggleFullscreen:
+                        SetFullscreen(!fullscreen);
+                        break;
+                    case kBtnDisconnect:
+                        if (MessageBoxW(hwnd, L"断开与主机的连接？", L"nnStream", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+                            DestroyWindow(hwnd);
+                        }
+                        break;
+                    case kBtnToggleStats:
+                        show_stats = !show_stats;
+                        ApplyOverlay();
+                        break;
+                    default:
+                        break;
+                }
+                return;
+            }
         }
     }
 
@@ -190,12 +350,64 @@ struct StreamWindow::Impl {
             case WM_SIZE:
                 if (impl && wparam != SIZE_MINIMIZED) {
                     impl->renderer.SetBackbufferSize(LOWORD(lparam), HIWORD(lparam));
+                    if (impl->overlay_visible) impl->ApplyOverlay(); // keep the panel centred
                 }
                 return 0;
-            case WM_KEYDOWN:
-                // Temporary for this task: Esc closes the window. The overlay task replaces it.
-                if (impl && wparam == VK_ESCAPE) {
-                    impl->Finish(L"已断开连接");
+            case WM_TIMER:
+                if (impl && wparam == Impl::kStatsTimerId && impl->overlay.show_stats) {
+                    impl->ApplyOverlay(); // refresh the HUD figures
+                }
+                return 0;
+            case WM_INPUT:
+                if (impl) {
+                    impl->input.HandleRawInput(lparam, impl->MakeInputContext(), impl->held);
+                    return 0;
+                }
+                break;
+            case WM_ACTIVATE:
+                if (impl && LOWORD(wparam) == WA_INACTIVE) {
+                    // The user is working elsewhere: never leave keys stuck down on the host.
+                    impl->ReleaseAllToHost();
+                    impl->ApplyOverlay();
+                }
+                break;
+            case WM_KILLFOCUS:
+                if (impl) {
+                    impl->ReleaseAllToHost();
+                    impl->ApplyOverlay();
+                }
+                break;
+            case WM_LBUTTONDOWN:
+                if (!impl) break;
+                if (impl->overlay_visible) {
+                    impl->HandleOverlayClick(lparam);
+                    return 0;
+                }
+                if (!impl->forwarding && impl->options.enable_input) {
+                    // The click that re-focuses us is spent locally, not forwarded.
+                    impl->forwarding = true;
+                    impl->ApplyOverlay();
+                    return 0;
+                }
+                break;
+            case WM_SETCURSOR:
+                if (impl && LOWORD(lparam) == HTCLIENT && impl->forwarding && !impl->overlay_visible &&
+                    impl->CursorOnPicture()) {
+                    // The host's cursor is already in the picture; ours would double it.
+                    SetCursor(nullptr);
+                    return TRUE;
+                }
+                break;
+            case WM_SYSKEYDOWN:
+                if (impl && (GetKeyState(VK_MENU) & 0x8000)) {
+                    if (wparam == VK_F4 || wparam == VK_SPACE) return 0; // no Alt+F4 / Alt+Space
+                }
+                break;
+            case WM_CLOSE:
+                if (impl) {
+                    if (MessageBoxW(hwnd, L"断开与主机的连接？", L"nnStream", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+                        DestroyWindow(hwnd);
+                    }
                     return 0;
                 }
                 break;
@@ -208,6 +420,9 @@ struct StreamWindow::Impl {
             }
             case WM_DESTROY:
                 if (impl) {
+                    KillTimer(hwnd, Impl::kStatsTimerId);
+                    impl->input.Unregister(hwnd);
+                    impl->ReleaseAllToHost();
                     impl->queue.Cancel();
                     if (impl->session && impl->session->IsConnected()) impl->session->Disconnect();
                     if (impl->video_thread.joinable()) impl->video_thread.join();
@@ -299,6 +514,10 @@ void StreamWindow::AttachSession(Session* session) {
     if (!impl_->audio.Start(audio_error)) {
         OutputDebugStringW((L"[audio] " + Utf8ToWide(audio_error)).c_str());
     }
+    // Connected and focused: control goes straight to the host (unless disabled for this host).
+    impl_->forwarding = impl_->options.enable_input;
+    impl_->input.Register(impl_->hwnd);
+    SetTimer(impl_->hwnd, Impl::kStatsTimerId, 1000, nullptr);
     impl_->video_thread = std::thread([impl = impl_] { impl->VideoThread(); });
 }
 

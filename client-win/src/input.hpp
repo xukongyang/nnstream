@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -15,12 +16,12 @@ struct NormalizedPoint {
     uint16_t x, y;
 };
 
-// Client-area coordinates → host-normalized coordinates (0..65535 over the host's primary
-// monitor). The picture rect is half-open: [left, right), [top, bottom). Points on the
-// letterbox bars map to nothing, so the remote cursor never jumps there.
-std::optional<NormalizedPoint> MapToRemote(POINT client_pt, RECT picture);
-
 // Local shortcuts, recognised before anything is forwarded to the host.
+constexpr int kHotkeyOverlay = 1;          // Ctrl+Alt+Home pressed
+constexpr int kHotkeyFullscreen = 2;       // Ctrl+Alt+Enter pressed
+constexpr int kHotkeyOverlayClose = 3;     // Esc while the overlay is up
+
+std::optional<NormalizedPoint> MapToRemote(POINT client_pt, RECT picture);
 bool IsOverlayHotkey(bool ctrl, bool alt, uint16_t vk);    // Ctrl+Alt+Home
 bool IsFullscreenHotkey(bool ctrl, bool alt, uint16_t vk); // Ctrl+Alt+Enter
 
@@ -50,6 +51,11 @@ struct InputContext {
     HWND hwnd = nullptr;          // the stream window, for screen→client coordinate conversion
     RECT picture{};               // client-area pixels
     bool forward = false;
+    // Local actions that may swallow the keystroke: the overlay toggle, the fullscreen toggle
+    // and closing the overlay (only when it is open — Esc otherwise belongs to the host).
+    // Returning true means the event was consumed locally. Always installed; independent of
+    // `forward`.
+    std::function<bool(int)> hotkey_handler;
 };
 
 // Raw Input capture for the stream window. Register once; feed every WM_INPUT to

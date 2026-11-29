@@ -1,5 +1,7 @@
 #pragma once
 
+#include <windows.h>
+
 #include <cstdint>
 #include <string>
 
@@ -36,5 +38,9 @@ int RunVersion();
 // prints a report to stdout. Sends no input of any kind. Exit codes: 0 pass, 1 fail, 2 could not
 // connect, 3 bad arguments or no usable decoder.
 int RunHeadless(const LaunchOptions& opt);
+
+// `--connect <addr>` mode: create the stream window, connect, pump until closed. Returns the
+// process exit code (0 ok, 1 window failure, 2 connect failure, 3 bad arguments).
+int RunDirect(HINSTANCE inst, const LaunchOptions& opt);
 
 } // namespace nn::client

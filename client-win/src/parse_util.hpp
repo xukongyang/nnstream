@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <string_view>
 
 namespace nn::client {
@@ -11,5 +12,8 @@ bool ParseNonNegativeDecimal(std::wstring_view text, double& out);
 
 // Strips spaces, tabs and line breaks from both ends.
 std::wstring_view Trim(std::wstring_view text);
+
+// UTF-8 → UTF-16 (empty input yields empty output).
+std::wstring Utf8ToWide(std::string_view utf8);
 
 } // namespace nn::client

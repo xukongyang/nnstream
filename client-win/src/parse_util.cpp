@@ -2,6 +2,8 @@
 
 #include <limits>
 
+#include <windows.h>
+
 namespace nn::client {
 namespace {
 
@@ -46,6 +48,16 @@ std::wstring_view Trim(std::wstring_view text) {
     if (begin == std::wstring_view::npos) return std::wstring_view();
     const size_t end = text.find_last_not_of(kWhitespace);
     return text.substr(begin, end - begin + 1);
+}
+
+std::wstring Utf8ToWide(std::string_view utf8) {
+    if (utf8.empty()) return std::wstring();
+    const int len = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    std::wstring out(static_cast<size_t>(len > 0 ? len : 0), L'\0');
+    if (len > 0) {
+        MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), len);
+    }
+    return out;
 }
 
 } // namespace nn::client

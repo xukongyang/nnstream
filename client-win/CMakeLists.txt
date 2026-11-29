@@ -18,6 +18,7 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../shared ${CMAKE_BINARY_DIR}/share
 add_library(nnstream_client_core STATIC
     src/cli.cpp
     src/json_min.cpp
+    src/layout.cpp
     src/messages.cpp
     src/parse_util.cpp
     src/session.cpp
@@ -35,7 +36,9 @@ endif()
 add_executable(nnstream-client WIN32
     src/main.cpp
     src/app.cpp
+    src/stream_window.cpp
     src/video_decoder.cpp
+    src/video_renderer.cpp
     res/app.rc
 )
 set_source_files_properties(res/app.rc PROPERTIES

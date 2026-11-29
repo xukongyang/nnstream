@@ -1,6 +1,7 @@
 #include "app.hpp"
 #include "fake_host.hpp"
 #include "json_min.hpp"
+#include "layout.hpp"
 #include "messages.hpp"
 #include "nnstream/protocol.hpp"
 #include "nnstream/video_packetizer.hpp"
@@ -1175,6 +1176,42 @@ void DecoderRejectsGarbageWithoutCrashing() {
     NN_CHECK(tex == nullptr);
 }
 
+bool RectEquals(const RECT& r, LONG left, LONG top, LONG right, LONG bottom) {
+    return r.left == left && r.top == top && r.right == right && r.bottom == bottom;
+}
+
+void PictureRectFillsMatchingAspect() {
+    const RECT full = nn::client::ComputePictureRect(1920, 1080, 1920, 1080);
+    NN_CHECK(RectEquals(full, 0, 0, 1920, 1080));
+    // A window slightly narrower than 16:9: fills vertically, centred horizontally. The scale
+    // is floored, so the right edge may be one pixel short.
+    const RECT narrow = nn::client::ComputePictureRect(1000, 562, 1920, 1080);
+    NN_CHECK(narrow.top == 0 && narrow.bottom == 562 && narrow.left == 0);
+    NN_CHECK(narrow.right == 999 || narrow.right == 1000);
+}
+
+void PictureRectLetterboxesMismatchedAspect() {
+    // Wider picture in a square window: bars top and bottom.
+    NN_CHECK(RectEquals(nn::client::ComputePictureRect(1000, 1000, 1920, 1080), 0, 219, 1000, 781));
+    // Portrait picture (e.g. a phone as the host) in the same square window: bars left and right.
+    NN_CHECK(RectEquals(nn::client::ComputePictureRect(1000, 1000, 1080, 1920), 219, 0, 781, 1000));
+}
+
+void PictureRectUsesNewSourceSize() {
+    // The source size follows the decoder's output: same client area, new picture size, new rect.
+    NN_CHECK(RectEquals(nn::client::ComputePictureRect(1600, 900, 1920, 1080), 0, 0, 1600, 900));
+    NN_CHECK(RectEquals(nn::client::ComputePictureRect(1600, 900, 2560, 1440), 0, 0, 1600, 900));
+    NN_CHECK(RectEquals(nn::client::ComputePictureRect(1600, 900, 1920, 1200), 80, 0, 1520, 900));
+}
+
+void PictureRectZeroSize() {
+    NN_CHECK(RectEquals(nn::client::ComputePictureRect(0, 1080, 1920, 1080), 0, 0, 0, 0));
+    NN_CHECK(RectEquals(nn::client::ComputePictureRect(1920, 0, 1920, 1080), 0, 0, 0, 0));
+    NN_CHECK(RectEquals(nn::client::ComputePictureRect(1920, 1080, 0, 1080), 0, 0, 0, 0));
+    NN_CHECK(RectEquals(nn::client::ComputePictureRect(1920, 1080, 1920, 0), 0, 0, 0, 0));
+    NN_CHECK(RectEquals(nn::client::ComputePictureRect(0, 0, 0, 0), 0, 0, 0, 0));
+}
+
 void JsonParsesEscapes() {
     const auto v = nn::json::Value::Parse(R"({"k":"a\/b\\c\"d\be\ff\ng\rh\ti\u4e2d\ud83d\ude00"})");
     NN_CHECK(v.has_value());
@@ -1219,6 +1256,10 @@ int main(int argc, char** argv) {
     NN_RUN_TEST(ConnectErrorTextCoversAllValues);
     NN_RUN_TEST(ManualUnlockHostViaKeys); // manual tool: prints [SKIP] unless enabled via env
     NN_RUN_TEST(ManualProbeLockState); // manual tool: types nothing, safe any time
+    NN_RUN_TEST(PictureRectFillsMatchingAspect);
+    NN_RUN_TEST(PictureRectLetterboxesMismatchedAspect);
+    NN_RUN_TEST(PictureRectUsesNewSourceSize);
+    NN_RUN_TEST(PictureRectZeroSize);
     NN_RUN_TEST(VideoFrameIsReassembled);
     NN_RUN_TEST(LostShardTriggersIdrRequest);
     NN_RUN_TEST(AudioFrameIsDelivered);

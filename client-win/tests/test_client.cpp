@@ -1,16 +1,24 @@
 #include "app.hpp"
+#include "fake_host.hpp"
 #include "json_min.hpp"
+#include "messages.hpp"
+#include "nnstream/protocol.hpp"
+#include "session.hpp"
 #include "settings.hpp"
 #include "version.hpp"
+
+#include <windows.h>
 
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #define NN_CHECK(expr)                                                                                      \
@@ -29,10 +37,18 @@
         }                                                                                                   \
     } while (0)
 
+// Optional argv[1]: only run the tests whose name contains this text.
+const char* g_filter = "";
+
 #define NN_RUN_TEST(name)                                                                                   \
     do {                                                                                                    \
+        if (g_filter[0] != '\0' && std::strstr(#name, g_filter) == nullptr) break;                          \
+        const auto started = std::chrono::steady_clock::now();                                              \
         name();                                                                                             \
-        std::cout << "[PASS] " #name << "\n";                                                               \
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(                      \
+                                    std::chrono::steady_clock::now() - started)                              \
+                                    .count();                                                               \
+        std::cout << "[PASS] " #name " (" << elapsed_ms << " ms)\n";                                        \
     } while (0)
 
 namespace {
@@ -320,6 +336,274 @@ void ParseBitrateRejectsBadInput() {
     }
 }
 
+std::string Utf8(const std::wstring& wide) {
+    const int len = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    std::string out(len > 1 ? static_cast<size_t>(len - 1) : 0, '\0');
+    if (!out.empty()) WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, out.data(), len, nullptr, nullptr);
+    return out;
+}
+
+constexpr uint16_t kMsgClientHello = static_cast<uint16_t>(nn::proto::ControlMsgType::ClientHello);
+constexpr uint16_t kMsgStartStream = static_cast<uint16_t>(nn::proto::ControlMsgType::StartStream);
+constexpr uint16_t kMsgStopStream = static_cast<uint16_t>(nn::proto::ControlMsgType::StopStream);
+constexpr uint8_t kUdpKeyEvent = static_cast<uint8_t>(nn::proto::UdpPacketType::KeyEvent);
+constexpr uint8_t kUdpMouseMoveAbs = static_cast<uint8_t>(nn::proto::UdpPacketType::MouseMoveAbs);
+constexpr uint8_t kUdpMouseButton = static_cast<uint8_t>(nn::proto::UdpPacketType::MouseButton);
+constexpr uint8_t kUdpMouseWheel = static_cast<uint8_t>(nn::proto::UdpPacketType::MouseWheel);
+
+// Connects to the fake host and returns its decoded StartStream payload. Fails the test when the
+// handshake does not succeed.
+nn::proto::StreamConfig ConnectAndCaptureStartStream(nn::client::Session& session, nn::test::FakeHost& host,
+                                                      const nn::client::SessionConfig& cfg) {
+    std::wstring message;
+    const auto err = session.Connect("127.0.0.1", host.control_port(), host.media_port(), cfg, {}, message);
+    NN_CHECK_MSG(err == nn::client::ConnectError::kNone, Utf8(message));
+    NN_CHECK(session.IsConnected());
+    std::vector<uint8_t> payload;
+    NN_CHECK(host.WaitControl(kMsgStartStream, &payload, 2000));
+    NN_CHECK(payload.size() == sizeof(nn::proto::StreamConfig));
+    nn::proto::StreamConfig sc{};
+    std::memcpy(&sc, payload.data(), sizeof(sc));
+    return sc;
+}
+
+void ConnectSendsHelloAndStartStream() {
+    nn::test::FakeHost host;
+    NN_CHECK(host.Start("normal"));
+    nn::client::Session session;
+    const nn::client::SessionConfig cfg{1920, 1080, 30, 0, 20000, false, false};
+    const auto sc = ConnectAndCaptureStartStream(session, host, cfg);
+    NN_CHECK(sc.width == 1920 && sc.height == 1080);
+    NN_CHECK(sc.fps == 30 && sc.fec_percent == 0 && sc.bitrate_kbps == 20000);
+    NN_CHECK(sc.codec == static_cast<uint8_t>(nn::proto::CodecType::Hevc8Bit));
+    NN_CHECK(sc.intra_refresh_frames == 30);
+    NN_CHECK(sc.flags == nn::proto::kConfigNone);
+
+    std::vector<uint8_t> payload;
+    NN_CHECK(host.WaitControl(kMsgClientHello, &payload, 2000));
+    NN_CHECK(payload.size() == sizeof(nn::proto::ClientHello));
+    nn::proto::ClientHello hello{};
+    std::memcpy(&hello, payload.data(), sizeof(hello));
+    NN_CHECK(hello.protocol_version == nn::proto::kProtocolVersion);
+    NN_CHECK(std::string(hello.client_name) == "nnStream-Windows");
+
+    // client_udp_port must be the port the client's later UDP traffic really comes from.
+    session.SendKey(0x1E, 'A', true, false);
+    NN_CHECK(host.WaitUdp(kUdpKeyEvent, nullptr, 2000));
+    NN_CHECK(hello.client_udp_port != 0);
+    NN_CHECK(hello.client_udp_port == host.last_udp_src_port());
+
+    NN_CHECK(session.server_info().gpu_name == "FakeGPU");
+    NN_CHECK(session.server_info().has_virtual_display_driver);
+    NN_CHECK(session.server_info().udp_port == host.media_port());
+}
+
+void StartStreamFlagsFollowConfig() {
+    struct Case {
+        bool audio;
+        bool virtual_display;
+        uint32_t expected_flags;
+    };
+    const Case cases[] = {
+        {true, false, nn::proto::kConfigAudioEnabled},
+        {true, true, nn::proto::kConfigAudioEnabled | nn::proto::kConfigUseVirtualDisplay | nn::proto::kConfigExclusiveVirtualDisplay},
+        {false, false, nn::proto::kConfigNone},
+    };
+    for (const Case& c : cases) {
+        nn::test::FakeHost host;
+        NN_CHECK(host.Start("normal"));
+        nn::client::Session session;
+        nn::client::SessionConfig cfg{};
+        cfg.audio_enabled = c.audio;
+        cfg.use_virtual_display = c.virtual_display;
+        const auto sc = ConnectAndCaptureStartStream(session, host, cfg);
+        NN_CHECK(sc.flags == c.expected_flags);
+        // The client never asks for HDR, a locally rendered cursor, or gamepad passthrough.
+        NN_CHECK((sc.flags & (nn::proto::kConfigHdrEnabled | nn::proto::kConfigLocalCursorEnabled |
+                              nn::proto::kConfigGamepadEnabled)) == 0);
+    }
+}
+
+void ConnectRejectsEmptyAndUnresolvableHost() {
+    nn::client::Session session;
+    std::wstring message;
+    NN_CHECK(session.Connect("", 48990, 48991, {}, {}, message) == nn::client::ConnectError::kEmptyHost);
+    NN_CHECK(!session.IsConnected());
+    NN_CHECK(message == L"请输入主机地址");
+
+    message.clear();
+    NN_CHECK(session.Connect("no.such.host.invalid", 48990, 48991, {}, {}, message) ==
+             nn::client::ConnectError::kResolveFailed);
+    NN_CHECK(!session.IsConnected());
+    NN_CHECK(message.find(L"no.such.host.invalid") != std::wstring::npos);
+}
+
+void ConnectTimesOutWhenHostIsSilent() {
+    nn::test::FakeHost host;
+    NN_CHECK(host.Start("silent"));
+    nn::client::Session session;
+    std::wstring message;
+    const auto begin = std::chrono::steady_clock::now();
+    const auto err = session.Connect("127.0.0.1", host.control_port(), host.media_port(), {}, {}, message);
+    const auto elapsed = std::chrono::steady_clock::now() - begin;
+    NN_CHECK(err == nn::client::ConnectError::kHandshakeTimeout);
+    NN_CHECK(!session.IsConnected());
+    NN_CHECK(elapsed >= std::chrono::milliseconds(3500) && elapsed <= std::chrono::milliseconds(6000));
+    NN_CHECK(message.find(L"超时") != std::wstring::npos);
+    // The user is told that a busy host looks the same as a silent one.
+    NN_CHECK(message.find(L"另一个客户端") != std::wstring::npos);
+}
+
+void ConnectRejectsVersionMismatch() {
+    nn::test::FakeHost host;
+    NN_CHECK(host.Start("badversion"));
+    nn::client::Session session;
+    std::wstring message;
+    const auto err = session.Connect("127.0.0.1", host.control_port(), host.media_port(), {}, {}, message);
+    NN_CHECK(err == nn::client::ConnectError::kVersionMismatch);
+    NN_CHECK(!session.IsConnected());
+    NN_CHECK(message.find(L"版本") != std::wstring::npos);
+}
+
+void ConnectFailsWhenNothingListens() {
+    // An unused loopback port. Windows reports the refusal after retrying the connection for
+    // about two seconds; the point is that it fails before the 4 s connect deadline and that
+    // the user is told why.
+    nn::client::Session session;
+    std::wstring message;
+    const auto begin = std::chrono::steady_clock::now();
+    const auto err = session.Connect("127.0.0.1", 1, 48991, {}, {}, message);
+    const auto elapsed = std::chrono::steady_clock::now() - begin;
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+    NN_CHECK_MSG(err == nn::client::ConnectError::kConnectFailed,
+                 std::string("err=") + std::to_string(static_cast<int>(err)) + " msg=" + Utf8(message));
+    NN_CHECK_MSG(elapsed < std::chrono::milliseconds(3500),
+                 std::string("took ") + std::to_string(elapsed_ms) + " ms, message: " + Utf8(message));
+    NN_CHECK(message.find(L"127.0.0.1") != std::wstring::npos);
+    NN_CHECK(message.find(L"10061") != std::wstring::npos); // WSAECONNREFUSED, surfaced to the user
+    NN_CHECK(message.find(L"48990") != std::wstring::npos); // the port the user must open
+    NN_CHECK(!session.IsConnected());
+}
+
+void InputPacketsReachHostUdp() {
+    nn::test::FakeHost host;
+    NN_CHECK(host.Start("normal"));
+    nn::client::Session session;
+    ConnectAndCaptureStartStream(session, host, {});
+
+    session.SendKey(0x1E, 'A', true, false);
+    session.SendKey(0x1E, 'A', false, false);
+    session.SendMouseAbs(32768, 16384);
+    session.SendMouseButton(nn::proto::kMouseLeft, true);
+    session.SendMouseButton(nn::proto::kMouseLeft, false);
+    session.SendMouseWheel(0, 120);
+
+    std::vector<uint8_t> body;
+    NN_CHECK(host.WaitUdp(kUdpKeyEvent, &body, 2000));
+    NN_CHECK(body.size() == sizeof(nn::proto::KeyEventPacket));
+    nn::proto::KeyEventPacket key_down{};
+    std::memcpy(&key_down, body.data(), sizeof(key_down));
+    NN_CHECK(key_down.scancode == 0x1E && key_down.vk_code == 'A');
+    NN_CHECK(key_down.pressed == 1 && key_down.extended == 0);
+    const uint32_t seq0 = key_down.seq;
+    NN_CHECK(seq0 != 0);
+
+    NN_CHECK(host.WaitUdp(kUdpKeyEvent, &body, 2000));
+    nn::proto::KeyEventPacket key_up{};
+    std::memcpy(&key_up, body.data(), sizeof(key_up));
+    NN_CHECK(key_up.pressed == 0 && key_up.scancode == 0x1E);
+    NN_CHECK(key_up.seq == seq0 + 1);
+
+    NN_CHECK(host.WaitUdp(kUdpMouseMoveAbs, &body, 2000));
+    nn::proto::MouseMoveAbsPacket move{};
+    std::memcpy(&move, body.data(), sizeof(move));
+    NN_CHECK(move.norm_x == 32768 && move.norm_y == 16384);
+    NN_CHECK(move.seq == seq0 + 2);
+
+    NN_CHECK(host.WaitUdp(kUdpMouseButton, &body, 2000));
+    nn::proto::MouseButtonPacket button{};
+    std::memcpy(&button, body.data(), sizeof(button));
+    NN_CHECK(button.button == nn::proto::kMouseLeft && button.pressed == 1);
+    NN_CHECK(button.seq == seq0 + 3);
+
+    NN_CHECK(host.WaitUdp(kUdpMouseButton, &body, 2000));
+    std::memcpy(&button, body.data(), sizeof(button));
+    NN_CHECK(button.pressed == 0);
+    NN_CHECK(button.seq == seq0 + 4);
+
+    NN_CHECK(host.WaitUdp(kUdpMouseWheel, &body, 2000));
+    nn::proto::MouseWheelPacket wheel{};
+    std::memcpy(&wheel, body.data(), sizeof(wheel));
+    NN_CHECK(wheel.delta_x == 0 && wheel.delta_y == 120);
+    NN_CHECK(wheel.seq == seq0 + 5);
+}
+
+void DisconnectIsPromptOnceTrafficHasFlowed() {
+    // Regression: on Windows shutdown() does not wake a receive thread that is already blocked
+    // in recv(), so Disconnect() used to sit for the stack's 120 s half-close timeout whenever
+    // the receive thread had started waiting (i.e. whenever any traffic had flowed).
+    nn::test::FakeHost host;
+    NN_CHECK(host.Start("normal"));
+    nn::client::Session session;
+    ConnectAndCaptureStartStream(session, host, {});
+    session.SendKey(0x1E, 'A', true, false);
+    NN_CHECK(host.WaitUdp(kUdpKeyEvent, nullptr, 2000));
+    std::this_thread::sleep_for(std::chrono::milliseconds(700)); // receive thread is blocked, a Ping has gone out
+    const auto begin = std::chrono::steady_clock::now();
+    session.Disconnect();
+    const auto elapsed = std::chrono::steady_clock::now() - begin;
+    NN_CHECK_MSG(elapsed < std::chrono::milliseconds(2000), "Disconnect took too long after traffic flowed");
+    NN_CHECK(!session.IsConnected());
+}
+
+void DisconnectSendsStopStream() {
+    nn::test::FakeHost host;
+    NN_CHECK(host.Start("normal"));
+    nn::client::Session session;
+    ConnectAndCaptureStartStream(session, host, {});
+    session.Disconnect();
+    NN_CHECK(!session.IsConnected());
+    std::vector<uint8_t> payload;
+    NN_CHECK(host.WaitControl(kMsgStopStream, &payload, 2000));
+    NN_CHECK(payload.empty());
+    // Disconnect is idempotent.
+    session.Disconnect();
+    NN_CHECK(!session.IsConnected());
+}
+
+void LoopbackHostDetection() {
+    for (const char* loopback : {"127.0.0.1", "127.5.6.7", "LOCALHOST", "localhost", "LocalHost"}) {
+        NN_CHECK_MSG(nn::client::IsLoopbackHost(loopback), loopback);
+    }
+    for (const char* remote : {"192.168.1.10", "localhost.example", "", "1.127.0.1", "0127.0.0.1"}) {
+        NN_CHECK_MSG(!nn::client::IsLoopbackHost(remote), remote);
+    }
+}
+
+void ConnectErrorTextCoversAllValues() {
+    const nn::client::ConnectError errors[] = {
+        nn::client::ConnectError::kEmptyHost,      nn::client::ConnectError::kResolveFailed,
+        nn::client::ConnectError::kConnectFailed,  nn::client::ConnectError::kHandshakeTimeout,
+        nn::client::ConnectError::kVersionMismatch, nn::client::ConnectError::kClosedByHost,
+    };
+    const std::wstring host = L"192.168.1.10";
+    const std::wstring detail = L"WSA 10061";
+    std::vector<std::wstring> seen;
+    for (const auto error : errors) {
+        const std::wstring text = nn::client::ConnectErrorText(error, host, detail);
+        NN_CHECK(!text.empty());
+        // No unfilled "<host>" / "<detail>" placeholder is ever shown to the user.
+        NN_CHECK(text.find(L'<') == std::wstring::npos && text.find(L'>') == std::wstring::npos);
+        for (const auto& previous : seen) NN_CHECK(previous != text);
+        seen.push_back(text);
+    }
+    NN_CHECK(nn::client::ConnectErrorText(nn::client::ConnectError::kNone, host, detail).empty());
+    NN_CHECK(nn::client::ConnectErrorText(nn::client::ConnectError::kResolveFailed, host, L"").find(host) !=
+             std::wstring::npos);
+    const std::wstring connect_failed = nn::client::ConnectErrorText(nn::client::ConnectError::kConnectFailed, host, detail);
+    NN_CHECK(connect_failed.find(host) != std::wstring::npos && connect_failed.find(detail) != std::wstring::npos);
+}
+
 void JsonParsesEscapes() {
     const auto v = nn::json::Value::Parse(R"({"k":"a\/b\\c\"d\be\ff\ng\rh\ti\u4e2d\ud83d\ude00"})");
     NN_CHECK(v.has_value());
@@ -341,7 +625,8 @@ void JsonParsesEscapes() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1) g_filter = argv[1];
     NN_RUN_TEST(JsonRoundTrip);
     NN_RUN_TEST(JsonParseRejectsMalformed);
     NN_RUN_TEST(JsonTypeMismatchFallsBack);
@@ -350,6 +635,17 @@ int main() {
     NN_RUN_TEST(SettingsLoadFallsBackToDefaults);
     NN_RUN_TEST(RememberHostDedupesAndTrims);
     NN_RUN_TEST(ParseBitrateRejectsBadInput);
+    NN_RUN_TEST(ConnectSendsHelloAndStartStream);
+    NN_RUN_TEST(StartStreamFlagsFollowConfig);
+    NN_RUN_TEST(ConnectRejectsEmptyAndUnresolvableHost);
+    NN_RUN_TEST(ConnectTimesOutWhenHostIsSilent);
+    NN_RUN_TEST(ConnectRejectsVersionMismatch);
+    NN_RUN_TEST(ConnectFailsWhenNothingListens);
+    NN_RUN_TEST(InputPacketsReachHostUdp);
+    NN_RUN_TEST(DisconnectSendsStopStream);
+    NN_RUN_TEST(DisconnectIsPromptOnceTrafficHasFlowed);
+    NN_RUN_TEST(LoopbackHostDetection);
+    NN_RUN_TEST(ConnectErrorTextCoversAllValues);
     NN_RUN_TEST(VersionLineIsVersioned);
     NN_RUN_TEST(ParseCommandLineAcceptsAllFlags);
     NN_RUN_TEST(ParseCommandLineRejectsBadFlags);

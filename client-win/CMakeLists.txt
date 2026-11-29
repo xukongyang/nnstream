@@ -18,7 +18,9 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../shared ${CMAKE_BINARY_DIR}/share
 add_library(nnstream_client_core STATIC
     src/cli.cpp
     src/json_min.cpp
+    src/messages.cpp
     src/parse_util.cpp
+    src/session.cpp
     src/settings.cpp
 )
 target_link_libraries(nnstream_client_core PUBLIC nnstream_shared)

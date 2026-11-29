@@ -18,6 +18,8 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../shared ${CMAKE_BINARY_DIR}/share
 add_library(nnstream_client_core STATIC
     src/cli.cpp
     src/json_min.cpp
+    src/parse_util.cpp
+    src/settings.cpp
 )
 target_link_libraries(nnstream_client_core PUBLIC nnstream_shared)
 target_include_directories(nnstream_client_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -52,7 +54,7 @@ endif()
 add_executable(nn_client_tests tests/test_client.cpp)
 target_link_libraries(nn_client_tests PRIVATE
     nnstream_client_core
-    ws2_32 ole32 user32 gdi32
+    ws2_32 ole32 shell32 user32 gdi32
 )
 if(MSVC)
     target_compile_options(nn_client_tests PRIVATE /W4 /permissive- /utf-8)

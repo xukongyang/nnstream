@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "parse_util.hpp"
 #include "version.hpp"
 
 #include <limits>
@@ -20,27 +21,6 @@ bool ParseUnsigned(const wchar_t* text, unsigned long long& out) {
         value = value * 10 + digit;
     }
     out = value;
-    return true;
-}
-
-// Non-negative decimal with an optional single fractional part ("50", "30.5").
-bool ParseDecimal(const wchar_t* text, double& out) {
-    if (!text) return false;
-    const wchar_t* dot = wcschr(text, L'.');
-    if (!dot) {
-        unsigned long long whole = 0;
-        if (!ParseUnsigned(text, whole)) return false;
-        out = static_cast<double>(whole);
-        return true;
-    }
-    if (wcschr(dot + 1, L'.')) return false;
-    unsigned long long whole = 0;
-    unsigned long long frac = 0;
-    if (dot == text || !ParseUnsigned(std::wstring(text, dot).c_str(), whole)) return false;
-    if (!dot[1] || !ParseUnsigned(dot + 1, frac)) return false;
-    double scale = 1.0;
-    for (const wchar_t* p = dot + 1; *p; ++p) scale *= 10.0;
-    out = static_cast<double>(whole) + static_cast<double>(frac) / scale;
     return true;
 }
 
@@ -115,7 +95,7 @@ LaunchOptions ParseCommandLine(int argc, wchar_t** argv) {
             }
         } else if (key == L"--bitrate-mbps") {
             double mbps = 0.0;
-            bool ok = (i + 1 < argc) && ParseDecimal(argv[i + 1], mbps);
+            bool ok = (i + 1 < argc) && ParseNonNegativeDecimal(argv[i + 1], mbps);
             ++i;
             const double kbps = mbps * 1000.0;
             if (ok) ok = kbps + 0.5 <= (std::numeric_limits<uint32_t>::max)();

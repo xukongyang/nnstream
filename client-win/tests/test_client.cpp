@@ -1,9 +1,13 @@
 #include "app.hpp"
 #include "json_min.hpp"
+#include "settings.hpp"
 #include "version.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <iostream>
 #include <string>
@@ -185,6 +189,137 @@ void JsonTypeMismatchFallsBack() {
     NN_CHECK(v->Has("n"));
 }
 
+// A fresh scratch directory under the system temp dir, so tests never touch the real settings file.
+std::filesystem::path MakeTempDir() {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    auto dir = std::filesystem::temp_directory_path() / ("nnstream_client_tests_" + std::to_string(stamp));
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    return dir;
+}
+
+void WriteText(const std::filesystem::path& path, std::string_view text) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    NN_CHECK_MSG(out.is_open(), "test fixture could not be created");
+    out << text;
+    out.flush();
+    NN_CHECK_MSG(out.good(), "test fixture could not be written");
+}
+
+bool IsDefault(const nn::client::Settings& s) {
+    return s.host.empty() && s.recent_hosts.empty() && s.display_mode == nn::client::DisplayMode::kPhysicalPrimary &&
+           s.width == 1920 && s.height == 1080 && s.fps == 60 && s.fec_percent == 10 && s.bitrate_kbps == 30000 &&
+           s.audio_enabled;
+}
+
+void SettingsRoundTrip() {
+    const auto dir = MakeTempDir();
+    const auto path = dir / "sub" / "client.json"; // "sub" does not exist yet: SaveSettings must create it
+    nn::client::Settings saved;
+    saved.host = "192.168.1.10";
+    saved.recent_hosts = {"b", "a"};
+    saved.display_mode = nn::client::DisplayMode::kVirtualDisplay;
+    saved.width = 2560;
+    saved.height = 1440;
+    saved.fps = 120;
+    saved.fec_percent = 20;
+    saved.bitrate_kbps = 80000;
+    saved.audio_enabled = false;
+    NN_CHECK(nn::client::SaveSettings(path, saved));
+    NN_CHECK(std::filesystem::exists(path));
+
+    const auto loaded = nn::client::LoadSettings(path);
+    NN_CHECK(loaded.host == saved.host);
+    NN_CHECK(loaded.recent_hosts == saved.recent_hosts);
+    NN_CHECK(loaded.display_mode == nn::client::DisplayMode::kVirtualDisplay);
+    NN_CHECK(loaded.width == 2560 && loaded.height == 1440);
+    NN_CHECK(loaded.fps == 120 && loaded.fec_percent == 20);
+    NN_CHECK(loaded.bitrate_kbps == 80000);
+    NN_CHECK(!loaded.audio_enabled);
+
+    // Saving again over the existing file must succeed as well.
+    saved.fps = 30;
+    NN_CHECK(nn::client::SaveSettings(path, saved));
+    NN_CHECK(nn::client::LoadSettings(path).fps == 30);
+    std::filesystem::remove_all(dir);
+}
+
+void SettingsLoadFallsBackToDefaults() {
+    const auto dir = MakeTempDir();
+    const auto missing = nn::client::LoadSettings(dir / "nope" / "client.json");
+    NN_CHECK(IsDefault(missing));
+
+    const auto path = dir / "client.json";
+    // Out-of-range values fall back field by field; valid fields are kept.
+    WriteText(path,
+              R"({"fps":45,"bitrate_kbps":5000,"width":1234,"height":567,"fec_percent":7,"display_mode":"weird","host":"kept"})");
+    const auto bad = nn::client::LoadSettings(path);
+    NN_CHECK(bad.fps == 60 && bad.bitrate_kbps == 30000 && bad.fec_percent == 10);
+    NN_CHECK(bad.width == 1920 && bad.height == 1080);
+    NN_CHECK(bad.display_mode == nn::client::DisplayMode::kPhysicalPrimary);
+    NN_CHECK(bad.host == "kept");
+
+    // Each resolution number is a valid choice, but not as a pair.
+    WriteText(path, R"({"width":1920,"height":1440})");
+    const auto mixed = nn::client::LoadSettings(path);
+    NN_CHECK(mixed.width == 1920 && mixed.height == 1080);
+
+    // Right number, wrong type.
+    WriteText(path, R"({"fps":"120","audio_enabled":"yes"})");
+    const auto typed = nn::client::LoadSettings(path);
+    NN_CHECK(typed.fps == 60 && typed.audio_enabled);
+
+    // The bitrate bounds themselves are accepted.
+    WriteText(path, R"({"bitrate_kbps":10000})");
+    NN_CHECK(nn::client::LoadSettings(path).bitrate_kbps == 10000);
+    WriteText(path, R"({"bitrate_kbps":300000})");
+    NN_CHECK(nn::client::LoadSettings(path).bitrate_kbps == 300000);
+
+    WriteText(path, "not json");
+    NN_CHECK(IsDefault(nn::client::LoadSettings(path)));
+    WriteText(path, "{}");
+    NN_CHECK(IsDefault(nn::client::LoadSettings(path)));
+    WriteText(path, "");
+    NN_CHECK(IsDefault(nn::client::LoadSettings(path)));
+    std::filesystem::remove_all(dir);
+}
+
+void RememberHostDedupesAndTrims() {
+    nn::client::Settings s;
+    for (const char* host : {"a", "b", "c", "a", "d", "e", "f"}) {
+        nn::client::RememberHost(s, host);
+    }
+    NN_CHECK(s.recent_hosts == std::vector<std::string>({"f", "e", "d", "a", "c"}));
+    NN_CHECK(s.host == "f");
+
+    // A blank address changes nothing.
+    nn::client::RememberHost(s, "   ");
+    nn::client::RememberHost(s, "");
+    NN_CHECK(s.recent_hosts == std::vector<std::string>({"f", "e", "d", "a", "c"}));
+    NN_CHECK(s.host == "f");
+
+    // Surrounding whitespace is not part of the address.
+    nn::client::RememberHost(s, "  a \t");
+    NN_CHECK(s.recent_hosts.front() == "a");
+    NN_CHECK(s.host == "a");
+    NN_CHECK(s.recent_hosts.size() == nn::client::kMaxRecentHosts);
+    NN_CHECK(s.recent_hosts == std::vector<std::string>({"a", "f", "e", "d", "c"}));
+}
+
+void ParseBitrateRejectsBadInput() {
+    NN_CHECK(nn::client::ParseBitrateKbps(L"30").value_or(0) == 30000);
+    NN_CHECK(nn::client::ParseBitrateKbps(L" 50 ").value_or(0) == 50000);
+    NN_CHECK(nn::client::ParseBitrateKbps(L"30.5").value_or(0) == 30500);
+    NN_CHECK(nn::client::ParseBitrateKbps(L"10").value_or(0) == 10000);   // lower bound
+    NN_CHECK(nn::client::ParseBitrateKbps(L"300").value_or(0) == 300000); // upper bound
+    for (const wchar_t* bad : {L"", L"abc", L"9", L"301", L"-5", L"3 0", L"30Mbps", L"1.2.3", L".5", L"5."}) {
+        // NN_CHECK_MSG prints through a narrow stream, so the label is converted first (ASCII only).
+        std::string label;
+        for (const wchar_t* p = bad; *p; ++p) label += static_cast<char>(*p);
+        NN_CHECK_MSG(!nn::client::ParseBitrateKbps(bad).has_value(), label);
+    }
+}
+
 void JsonParsesEscapes() {
     const auto v = nn::json::Value::Parse(R"({"k":"a\/b\\c\"d\be\ff\ng\rh\ti\u4e2d\ud83d\ude00"})");
     NN_CHECK(v.has_value());
@@ -211,6 +346,10 @@ int main() {
     NN_RUN_TEST(JsonParseRejectsMalformed);
     NN_RUN_TEST(JsonTypeMismatchFallsBack);
     NN_RUN_TEST(JsonParsesEscapes);
+    NN_RUN_TEST(SettingsRoundTrip);
+    NN_RUN_TEST(SettingsLoadFallsBackToDefaults);
+    NN_RUN_TEST(RememberHostDedupesAndTrims);
+    NN_RUN_TEST(ParseBitrateRejectsBadInput);
     NN_RUN_TEST(VersionLineIsVersioned);
     NN_RUN_TEST(ParseCommandLineAcceptsAllFlags);
     NN_RUN_TEST(ParseCommandLineRejectsBadFlags);

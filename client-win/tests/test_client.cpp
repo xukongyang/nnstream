@@ -1109,9 +1109,14 @@ void StatsRecordDecodedFrames() {
 
 // Manual probe, companion to ManualUnlockHostViaKeys: taps the Windows key once and reports how
 // many frames the host sends. A logged-in desktop opens the Start menu (a burst of frames); a
-// lock screen does not react. Types nothing, so it is safe at any time.
+// lock screen does not react. Types nothing, so it is safe at any time — but it does talk to a
+// real host, so it only runs when NN_UNLOCK_HOST is set explicitly.
 void ManualProbeLockState() {
-    const std::string host = EnvOr("NN_UNLOCK_HOST", "192.168.1.128");
+    const std::string host = EnvOr("NN_UNLOCK_HOST", "");
+    if (host.empty()) {
+        std::cout << "[SKIP] Probe: set NN_UNLOCK_HOST to use this manual tool\n";
+        return;
+    }
     nn::client::Session session;
     CallbackLog log;
     std::wstring message;

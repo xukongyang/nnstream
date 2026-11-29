@@ -4,6 +4,11 @@
 
 本文件记录 `nnStream` 各版本的主要功能与重要修复。
 
+## [Unreleased]
+
+### 新增
+- **原生 Windows 客户端（Windows → Windows）**：以零依赖单文件程序从另一台 Windows 10/11 电脑连接 Windows 主机——Media Foundation 硬解 HEVC、D3D11 渲染（全屏与窗口切换）、WASAPI 音频、带卡键保护的键鼠转发、断线检测与实时统计 HUD。使用 `client-win\build.bat` 构建；用法见 [docs/zh-CN/USER_GUIDE.md](docs/zh-CN/USER_GUIDE.md)。
+
 ## [0.2.1] - 2026-11-28
 
 ### 修复与调整

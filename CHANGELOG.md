@@ -4,6 +4,11 @@
 
 All notable changes to `nnStream` are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Native Windows Client (Windows → Windows)**: connect from another Windows 10/11 PC to a Windows host with a zero-dependency single executable — Media Foundation hardware HEVC decoding, D3D11 rendering (fullscreen ↔ windowed toggle), WASAPI audio, mouse/keyboard forwarding with stuck-key protection, connection-loss detection and a live stats HUD. Build with `client-win\build.bat`; usage in [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
+
 ## [0.2.1] - 2026-11-28
 
 ### Fixed & Changed

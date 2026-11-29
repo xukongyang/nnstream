@@ -48,6 +48,7 @@
 | :--- | :--- | :--- |
 | **Windows Host** | Windows 10 / 11 (64-bit) | Hardware encoder on **AMD** (AMF), **Intel** (Arc / iGPU QSV), or **NVIDIA** (NVENC) |
 | **macOS Client** | macOS 14.0 or later | Apple Silicon (M1 / M2 / M3 / M4) |
+| **Windows Client** | Windows 10 / 11 (64-bit) | Any GPU with HEVC decoding (hardware or software) |
 
 > **Compatibility Note**: Verified on representative AMD (AMF), Intel (Arc / iGPU QSV), and NVIDIA (RTX NVENC) GPUs on Windows 10 & 11, and on Apple Silicon macOS (built targeting macOS 14+). As an early release, not every GPU generation or macOS version has been exhaustively tested — bug reports and hardware feedback are very welcome!
 
@@ -65,6 +66,11 @@
 2. Launch `nnStream`, enter your Windows LAN IP, pick your resolution / frame rate / bitrate, and click **Connect & Stream**.
 
 > **First Launch Note**: Releases are currently ad-hoc signed (not notarized). If macOS Gatekeeper blocks first launch, allow it in **System Settings → Privacy & Security → Open Anyway**, or run `xattr -cr /Applications/nnStream.app`. Allow **Local Network** access when prompted.
+
+### 3. Windows Client (Windows → Windows)
+A native Windows client is also available: stream a Windows host to another Windows 10/11 PC, with hardware HEVC decoding, mouse/keyboard forwarding and audio.
+- **Build from source for now** (no release download yet): see [docs/BUILDING.md](docs/BUILDING.md) → *Windows Client* (`client-win\build.bat` produces a standalone `nnstream-client.exe`).
+- Usage, hotkeys and security notes: [docs/USER_GUIDE.md](docs/USER_GUIDE.md) → *Windows Client*.
 
 ---
 

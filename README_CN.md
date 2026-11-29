@@ -48,6 +48,7 @@
 | :--- | :--- | :--- |
 | **Windows 服务端** | Windows 10 / 11（64 位） | 支持 **AMD**（AMF）、**Intel**（Arc / 核显 QSV）、**NVIDIA**（NVENC）硬编显卡 |
 | **macOS 客户端** | macOS 14.0 及以上 | Apple Silicon（M1 / M2 / M3 / M4 系列） |
+| **Windows 客户端** | Windows 10 / 11（64 位） | 支持 HEVC 解码的显卡（硬解或软解均可） |
 
 > **兼容性说明**：已在 Windows 10 / 11 下的代表性 AMD（AMF）、Intel（Arc / 核显 QSV）与 NVIDIA（RTX NVENC）显卡及 Apple Silicon macOS 上实机验证（按 macOS 14+ 目标构建）。目前仍处于早期版本，尚未覆盖所有代际显卡与全部 macOS 小版本，如在你的设备上遇到问题欢迎提交 Issue 反馈。
 
@@ -65,6 +66,11 @@
 2. 打开 `nnStream`，输入 Windows 局域网 IP，按需选择分辨率、帧率与码率，点击 **连接并启动串流** 即可。
 
 > **首次打开提示**：当前安装包为未公证版本，如 macOS 提示无法验证开发者，请在「系统设置 → 隐私与安全性」点击「仍要打开」，或执行 `xattr -cr /Applications/nnStream.app`。首次连接时请允许「本地网络」权限。
+
+### 3. Windows 客户端（Windows → Windows）
+现已提供原生 Windows 客户端：把 Windows 主机串流到另一台 Windows 10/11 电脑，支持硬解、键鼠转发与音频。
+- **当前需从源码构建**（暂未提供下载）：见 [docs/zh-CN/BUILDING.md](docs/zh-CN/BUILDING.md) 的「构建 Windows 客户端」一节（`client-win\build.bat` 产出绿色单文件 `nnstream-client.exe`）。
+- 使用方法、热键与安全须知：[docs/zh-CN/USER_GUIDE.md](docs/zh-CN/USER_GUIDE.md) 的「Windows 客户端」章节。
 
 ---
 

@@ -44,7 +44,46 @@ Uninstall **nnStream Host** from Windows **Settings → Apps → Installed apps*
 
 ---
 
-## 3. Troubleshooting (FAQ)
+## 3. Windows Client (Windows → Windows)
+
+Stream a Windows host to another Windows 10/11 PC from a native, dependency-free client.
+
+### Getting it
+`nnstream-client.exe` is a standalone portable binary — build it from source on any Windows 10/11 machine with VS 2022: `client-win\build.bat` (see [BUILDING.md](BUILDING.md) → *Windows Client*). No installation required; double-click to launch.
+
+### Connecting
+1. Enter the host's LAN IP (click the host's tray icon → **Copy Local IP**).
+2. Pick a display mode and stream parameters, then click **Connect**.
+3. The stream opens in a maximized window; **Ctrl+Alt+Enter** toggles fullscreen, and the host's keyboard and mouse control the remote desktop right away.
+
+### Display modes
+- **Physical primary** (default): the host streams its current monitor; the resolution follows whatever the host's display is set to, and nothing on the host changes. Best for remote work.
+- **Virtual display**: requires the host to have the ZakoVDD driver installed. While streaming, the virtual display *replaces* the host's own screens, and you can pick the resolution (1080p / 1440p / 4K) to save bandwidth. On disconnect the host keeps it warm for 5 minutes, then restores its original display.
+
+### Hotkeys (in the stream window)
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl+Alt+Home` | Show / hide the overlay menu (resume, fullscreen toggle, disconnect, stats) |
+| `Ctrl+Alt+Enter` | Toggle fullscreen / windowed |
+| `Esc` | Sent to the **host** (closing remote dialogs, leaving remote fullscreen) |
+
+### Security warning
+`nnStream`'s streaming protocol is **not encrypted**. When connecting over the public internet, always go through an encrypted tunnel such as **Tailscale** or **WireGuard**; exposing the ports directly leaks everything on screen and every keystroke you send.
+
+### Known limitations
+- While fullscreen, `Win` and `Alt+Tab` act on your local PC (taking them to the host is planned).
+- HDR (10-bit) and gamepad passthrough are macOS-client-only for now.
+- A host serves **one client at a time**; a second client sees a handshake timeout.
+- When both machines are the same one (loopback IP), keyboard/mouse forwarding is switched off automatically to prevent an input loop.
+
+### Troubleshooting
+- **Handshake timeout**: the host isn't running, the address is wrong, the ports are blocked, or the host is already busy with another client.
+- **"No HEVC decoder"**: install the **HEVC Video Extensions** (`Settings → Apps → Optional features → Add`), or your GPU vendor's package.
+- **Self-test**: `nnstream-client.exe --headless --host <host-ip> --seconds 5 --keep-active` prints decoder / FPS / bitrate / RTT numbers and a `RESULT: PASS|FAIL` line without opening a window.
+
+---
+
+## 4. Troubleshooting (FAQ)
 
 ### Q1: Connection times out from macOS
 1. Verify both machines are on the same LAN and the Windows tray icon shows a **green** dot.

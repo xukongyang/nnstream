@@ -106,7 +106,6 @@ struct StreamWindow::Impl {
     Session* session = nullptr;
     std::function<void(std::wstring)> on_closed;
     std::thread video_thread;
-    bool window_tracking = true; // first window-mode resize adjusts the window to the picture
 
     InputSource input;
     HeldKeys held;
@@ -114,10 +113,45 @@ struct StreamWindow::Impl {
     bool overlay_visible = false;
     bool show_stats = false;
     bool fullscreen = false;
-    RECT windowed_rect{};      // window-mode geometry to restore after fullscreen
+    bool got_first_frame = false;
+    RECT windowed_rect{};      // window geometry to restore after leaving fullscreen
     OverlayState overlay;      // last applied state
     UINT picture_w = 0;        // from the decoder; drives the picture rect
     UINT picture_h = 0;
+    std::wstring notice;       // first line of the stats HUD (e.g. the loopback note)
+
+    void ApplyOverlay() {
+        OverlayState state;
+        state.visible = overlay_visible;
+        state.show_stats = show_stats;
+        if (overlay_visible) {
+            state.buttons = {{kBtnResume, L"继续串流", {}},
+                             {kBtnToggleFullscreen, fullscreen ? L"切换全屏" : L"退出全屏", {}},
+                             {kBtnDisconnect, L"断开连接", {}},
+                             {kBtnToggleStats, L"显示统计", {}}};
+        }
+        // What the user sees instead of a bare black frame. The first-pixel wait explains
+        // itself and names the way out (the overlay), because a hung-looking fullscreen window
+        // with no escape hatch is how trust in the whole app dies.
+        if (!got_first_frame) state.hint = L"正在等待主机画面…　按 Ctrl+Alt+Home 打开菜单";
+        else if (!forwarding && options.enable_input) state.hint = L"点击此处继续控制远端";
+        state.stats_text = notice.empty() ? StatsText() : notice + L"\n" + StatsText();
+        overlay = state;
+        renderer.SetOverlay(state);
+        std::string overlay_error;
+        renderer.Present(overlay_error); // must show even without a new frame arriving
+    }
+
+    std::wstring StatsText() const {
+        if (!session) return std::wstring();
+        const auto stats = session->StatsSnapshot();
+        wchar_t lines[256];
+        swprintf_s(lines, L"FPS %5.1f\n码率 %5.1f Mbps\nRTT %5.1f ms\n解码 %4.1f ms\n丢帧 %llu\nFEC 恢复 %llu",
+                   stats.fps, stats.bitrate_mbps, stats.rtt_ms, stats.decode_ms,
+                   static_cast<unsigned long long>(stats.dropped_frames),
+                   static_cast<unsigned long long>(stats.fec_recovered_stripes));
+        return lines;
+    }
 
     void VideoThread() {
         std::string error;
@@ -142,11 +176,14 @@ struct StreamWindow::Impl {
             const DecodeStatus status = decoder.Submit(frame.data.data(), frame.data.size(), is_idr, texture, w, h,
                                                        decode_ms, submit_error);
             if (status == DecodeStatus::kGotFrame) {
+                if (!got_first_frame) {
+                    got_first_frame = true;
+                    ApplyOverlay(); // the waiting hint goes away with the first picture
+                }
                 if (w != last_w || h != last_h) {
                     last_w = w;
                     last_h = h;
-                    OnPictureSizeChanged(w, h);
-                    ApplyOverlay(); // re-centre the panel for the new window size
+                    ApplyOverlay(); // re-centre the overlay panel for the new picture size
                 }
                 if (!renderer.PresentFrame(texture.Get(), w, h, error)) {
                     Finish(L"画面呈现失败：" + Utf8ToWide(error));
@@ -163,35 +200,6 @@ struct StreamWindow::Impl {
     }
 
     // ---- Overlay and fullscreen ----
-
-    void ApplyOverlay() {
-        OverlayState state;
-        state.visible = overlay_visible;
-        state.show_stats = show_stats;
-        if (overlay_visible) {
-            state.buttons = {{kBtnResume, L"继续串流", {}},
-                             {kBtnToggleFullscreen, fullscreen ? L"切换全屏" : L"退出全屏", {}},
-                             {kBtnDisconnect, L"断开连接", {}},
-                             {kBtnToggleStats, L"显示统计", {}}};
-        }
-        if (!forwarding && options.enable_input) state.hint = L"点击此处继续控制远端";
-        state.stats_text = StatsText();
-        overlay = state;
-        renderer.SetOverlay(state);
-        std::string overlay_error;
-        renderer.Present(overlay_error); // must show even without a new frame arriving
-    }
-
-    std::wstring StatsText() const {
-        if (!session) return std::wstring();
-        const auto stats = session->StatsSnapshot();
-        wchar_t lines[256];
-        swprintf_s(lines, L"FPS %5.1f\n码率 %5.1f Mbps\nRTT %5.1f ms\n解码 %4.1f ms\n丢帧 %llu\nFEC 恢复 %llu",
-                   stats.fps, stats.bitrate_mbps, stats.rtt_ms, stats.decode_ms,
-                   static_cast<unsigned long long>(stats.dropped_frames),
-                   static_cast<unsigned long long>(stats.fec_recovered_stripes));
-        return lines;
-    }
 
     void ToggleOverlay() {
         overlay_visible = !overlay_visible;
@@ -302,26 +310,6 @@ struct StreamWindow::Impl {
         }
     }
 
-    void OnPictureSizeChanged(UINT w, UINT h) {
-        if (window_tracking && !options.start_fullscreen) {
-            // Size the window once to the picture (capped to 80% of the work area).
-            HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            MONITORINFO info{sizeof(info)};
-            GetMonitorInfoW(monitor, &info);
-            const LONG max_w = (info.rcWork.right - info.rcWork.left) * 8 / 10;
-            const LONG max_h = (info.rcWork.bottom - info.rcWork.top) * 8 / 10;
-            const RECT fit = ComputePictureRect(static_cast<UINT>(max_w), static_cast<UINT>(max_h), w, h);
-            const LONG win_w = fit.right - fit.left;
-            const LONG win_h = fit.bottom - fit.top;
-            RECT adjusted{};
-            AdjustWindowRect(&adjusted, WS_OVERLAPPEDWINDOW, FALSE);
-            SetWindowPos(hwnd, nullptr, 0, 0, win_w + (adjusted.right - adjusted.left),
-                         win_h + (adjusted.bottom - adjusted.top), SWP_NOMOVE | SWP_NOZORDER);
-            CenterWindow();
-            window_tracking = false;
-        }
-    }
-
     void CenterWindow() {
         RECT rect{};
         GetWindowRect(hwnd, &rect);
@@ -400,7 +388,13 @@ struct StreamWindow::Impl {
                 break;
             case WM_SYSKEYDOWN:
                 if (impl && (GetKeyState(VK_MENU) & 0x8000)) {
-                    if (wparam == VK_F4 || wparam == VK_SPACE) return 0; // no Alt+F4 / Alt+Space
+                    if (wparam == VK_F4) {
+                        // Not swallowed: Alt+F4 is the user's way out of a picture-less window.
+                        // It goes through the same confirmation as the overlay's disconnect.
+                        SendMessageW(hwnd, WM_CLOSE, 0, 0);
+                        return 0;
+                    }
+                    if (wparam == VK_SPACE) return 0; // the window has no system menu to open
                 }
                 break;
             case WM_CLOSE:
@@ -476,7 +470,8 @@ bool StreamWindow::Create(HINSTANCE inst, StreamWindowOptions opt, std::string& 
 
     // Start invisible and size after creation, so fullscreen setup does not flash a default
     // window first.
-    HWND hwnd = CreateWindowExW(0, kWindowClass, opt.title.c_str(), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+    HWND hwnd = CreateWindowExW(0, kWindowClass, opt.title.c_str(),
+                                WS_OVERLAPPEDWINDOW | WS_MAXIMIZEBOX | WS_MAXIMIZE, CW_USEDEFAULT, CW_USEDEFAULT,
                                 CW_USEDEFAULT, CW_USEDEFAULT, nullptr, nullptr, inst, nullptr);
     if (!hwnd) {
         out_error = "无法创建窗口 " + HresultText(GetLastError());
@@ -484,15 +479,6 @@ bool StreamWindow::Create(HINSTANCE inst, StreamWindowOptions opt, std::string& 
     }
     impl->hwnd = hwnd;
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(impl.get()));
-
-    if (opt.start_fullscreen) {
-        HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        MONITORINFO info{sizeof(info)};
-        GetMonitorInfoW(monitor, &info);
-        SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
-        SetWindowPos(hwnd, HWND_TOP, info.rcMonitor.left, info.rcMonitor.top, info.rcMonitor.right - info.rcMonitor.left,
-                     info.rcMonitor.bottom - info.rcMonitor.top, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
-    }
 
     if (!impl->renderer.Initialize(hwnd, out_error)) {
         DestroyWindow(hwnd);
@@ -502,6 +488,10 @@ bool StreamWindow::Create(HINSTANCE inst, StreamWindowOptions opt, std::string& 
     GetClientRect(hwnd, &client);
     impl->renderer.SetBackbufferSize(static_cast<UINT>(client.right - client.left),
                                      static_cast<UINT>(client.bottom - client.top));
+    // Hotkeys must work from the very first moment — including during the connect phase, when
+    // a black fullscreen window may be all the user sees.
+    impl->input.Register(hwnd);
+    impl->ApplyOverlay(); // paints the "waiting for the host" hint instead of bare black
     impl_ = impl.release();
     return true;
 }
@@ -516,7 +506,6 @@ void StreamWindow::AttachSession(Session* session) {
     }
     // Connected and focused: control goes straight to the host (unless disabled for this host).
     impl_->forwarding = impl_->options.enable_input;
-    impl_->input.Register(impl_->hwnd);
     SetTimer(impl_->hwnd, Impl::kStatsTimerId, 1000, nullptr);
     impl_->video_thread = std::thread([impl = impl_] { impl->VideoThread(); });
 }
@@ -529,6 +518,12 @@ void StreamWindow::OnConnectionLost(std::wstring reason) {
 
 void StreamWindow::Show() {
     if (impl_) ShowWindow(impl_->hwnd, SW_SHOW);
+}
+
+void StreamWindow::SetNotice(std::wstring text) {
+    if (!impl_) return;
+    impl_->notice = std::move(text);
+    impl_->ApplyOverlay();
 }
 
 void StreamWindow::Destroy() {
@@ -574,7 +569,6 @@ int RunDirect(HINSTANCE inst, const LaunchOptions& opt) {
 
     StreamWindowOptions options;
     options.enable_input = !opt.no_input && !IsLoopbackHost(opt.host);
-    options.start_fullscreen = !opt.start_windowed;
     options.title = L"nnStream — " + Utf8ToWide(opt.host);
 
     StreamWindow window;

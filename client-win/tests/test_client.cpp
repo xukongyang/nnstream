@@ -106,7 +106,6 @@ void ParseCommandLineAcceptsAllFlags() {
     NN_CHECK(opt.keep_active);
     // Flags that were not given keep their defaults.
     NN_CHECK(!opt.no_input);
-    NN_CHECK(!opt.start_windowed);
 }
 
 void ParseCommandLineRejectsBadFlags() {
@@ -144,12 +143,11 @@ void ParseCommandLineDefaultsToGui() {
 }
 
 void ParseCommandLineDirectMode() {
-    Args args{L"--connect", L"192.168.1.10", L"--windowed", L"--no-input"};
+    Args args{L"--connect", L"192.168.1.10", L"--no-input"};
     const LaunchOptions opt = nn::client::ParseCommandLine(args.argc(), args.argv());
     NN_CHECK(opt.error.empty());
     NN_CHECK(opt.mode == LaunchOptions::Mode::kDirect);
     NN_CHECK(opt.host == "192.168.1.10");
-    NN_CHECK(opt.start_windowed);
     NN_CHECK(opt.no_input);
 }
 

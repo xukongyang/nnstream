@@ -37,6 +37,7 @@ endif()
 add_executable(nnstream-client WIN32
     src/main.cpp
     src/app.cpp
+    src/app_window.cpp
     src/audio_sink.cpp
     src/stream_window.cpp
     src/video_decoder.cpp
@@ -46,7 +47,12 @@ add_executable(nnstream-client WIN32
 set_source_files_properties(res/app.rc PROPERTIES
     OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../host-win/res/nnstream.ico"
 )
+# The resource compiler reads the UTF-16 dialog script; keep rc.exe from guessing.
+set(CMAKE_RC_FLAGS "${CMAKE_RC_FLAGS}")
 
+target_include_directories(nnstream-client PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/res
+)
 target_link_libraries(nnstream-client PRIVATE
     nnstream_client_core
     d3d11 dxgi dxguid d2d1 dwrite

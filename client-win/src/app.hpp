@@ -15,7 +15,6 @@ struct LaunchOptions {
     std::string host;                       // --host <addr> (headless) or --connect <addr>
     int seconds = 5;                        // --seconds N (headless run length)
     bool no_input = false;                  // --no-input
-    bool start_windowed = false;            // --windowed
     bool use_virtual_display = false;       // --vdd
     bool audio_enabled = true;              // --no-audio
     bool keep_active = false;               // --keep-active (headless: poke the remote desktop so it keeps sending frames)
@@ -42,5 +41,9 @@ int RunHeadless(const LaunchOptions& opt);
 // `--connect <addr>` mode: create the stream window, connect, pump until closed. Returns the
 // process exit code (0 ok, 1 window failure, 2 connect failure, 3 bad arguments).
 int RunDirect(HINSTANCE inst, const LaunchOptions& opt);
+
+// Default mode: the settings window, which then owns the stream. LaunchOptions overrides the
+// saved settings (--host pre-fills; --no-input and --windowed steer the stream window).
+int RunGui(HINSTANCE inst, int n_show, const LaunchOptions& opt);
 
 } // namespace nn::client

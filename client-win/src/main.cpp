@@ -6,7 +6,7 @@
 #include "app.hpp"
 #include "stream_window.hpp"
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int n_show) {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv) return 2;
@@ -27,7 +27,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         case nn::client::LaunchOptions::Mode::kDirect:
             return nn::client::RunDirect(instance, opt);
         case nn::client::LaunchOptions::Mode::kGui:
-            return 0; // Wired up by the task that implements the main window.
+            return nn::client::RunGui(instance, n_show, opt);
     }
     return 0;
 }

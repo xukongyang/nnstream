@@ -12,8 +12,8 @@ namespace nn::client {
 
 struct StreamWindowOptions {
     bool enable_input = true;     // actual forwarding is wired up by the input task
-    bool start_fullscreen = true; // borderless window covering the primary monitor
     std::wstring title = L"nnStream";
+    // The window always starts maximized (windowed); fullscreen remains a runtime toggle.
 };
 
 // The streaming window: owns the renderer and the video thread (frame queue → decoder →
@@ -28,6 +28,9 @@ public:
     StreamWindow& operator=(const StreamWindow&) = delete;
 
     bool Create(HINSTANCE inst, StreamWindowOptions opt, std::string& out_error);
+
+    // A line shown at the top of the stats HUD (e.g. the loopback notice). Call before Show().
+    void SetNotice(std::wstring text);
 
     // Callbacks that push frames into this window's queue. Must be handed to Session::Connect()
     // — before connecting — because that is where the session binds them.

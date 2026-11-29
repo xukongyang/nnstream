@@ -1,6 +1,9 @@
 #include "app.hpp"
+#include "app_window.hpp"
+#include "parse_util.hpp"
 #include "session.hpp"
 #include "settings.hpp"
+#include "stream_window.hpp"
 #include "video_decoder.hpp"
 
 #include <windows.h>
@@ -286,6 +289,25 @@ int RunHeadless(const LaunchOptions& opt) {
     std::printf("RESULT: %s\n", pass ? "PASS" : "FAIL");
     if (!audio_ok) std::printf("note: no audio packets (nothing was playing on the host)\n");
     return pass ? 0 : 1;
+}
+
+int RunGui(HINSTANCE inst, int n_show, const LaunchOptions& opt) {
+    (void)n_show;
+    AppWindow window(inst);
+    window.SetLaunchOptions(opt.no_input, opt.host);
+    std::string error;
+    if (!window.Create(error)) {
+        MessageBoxW(nullptr, Utf8ToWide(error).c_str(), L"nnStream", MB_ICONERROR);
+        return 1;
+    }
+    MSG msg{};
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        // IsDialogMessage keeps tab navigation working in the settings dialog.
+        if (window.hwnd() && IsDialogMessageW(window.hwnd(), &msg)) continue;
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    return 0;
 }
 
 } // namespace nn::client

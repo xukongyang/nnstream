@@ -1,10 +1,13 @@
 #include <winver.h>
+#include "resource.h"
 
 // Application icon (resource ID 1 is used by Explorer / taskbar as the primary exe icon).
 // Shares the host icon so both sides of nnStream are recognisable as one product.
 1 ICON "../../host-win/res/nnstream.ico"
 
 1 RT_MANIFEST "app.manifest"
+
+#include "main_dialog.rc"
 
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION 0,2,1,0

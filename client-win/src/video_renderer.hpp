@@ -27,8 +27,10 @@ struct OverlayState {
 // Presents decoded NV12 frames into a window: letterboxed picture, then overlay on top. Owns
 // the Direct3D 11 device that the decoder also uses, so decode → present stays on one GPU.
 //
-// Used from the video thread only (PresentFrame); SetOverlay / SetBackbufferSize are safe from
-// any thread and take effect on the next present.
+// Thread model: PresentFrame runs on the video thread; SetOverlay / SetBackbufferSize / Present
+// arrive from the UI thread. Every public method takes the renderer's mutex, so UI actions
+// (resize, overlay toggle, stats refresh) serialise against the 60 fps present loop instead of
+// racing it — the worst case is one vsync (~16 ms) of waiting on the UI thread.
 class VideoRenderer {
 public:
     // Out-of-line default construction keeps the (incomplete) Impl member workable.

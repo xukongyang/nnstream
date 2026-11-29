@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstring>
 #include <memory>
+#include <mutex>
 
 namespace nn::client {
 namespace {
@@ -61,6 +62,9 @@ void LayoutOverlay(OverlayState& state, UINT window_w, UINT window_h, float dpi_
 } // namespace
 
 struct VideoRenderer::Impl {
+    // Serialises every public entry point: the video thread presents at up to 60 fps while the
+    // UI thread resizes, swaps overlays and repaints. One mutex, no lock ordering concerns.
+    std::mutex render_mutex;
     HWND hwnd = nullptr;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
@@ -340,6 +344,7 @@ ID3D11Device* VideoRenderer::device() const {
 
 void VideoRenderer::SetBackbufferSize(UINT width, UINT height) {
     if (!impl_) return;
+    std::lock_guard<std::mutex> lock(impl_->render_mutex);
     impl_->pending_w = width;
     impl_->pending_h = height;
 }
@@ -350,6 +355,7 @@ bool VideoRenderer::PresentFrame(ID3D11Texture2D* nv12, UINT src_w, UINT src_h, 
         return false;
     }
     Impl& impl = *impl_;
+    std::lock_guard<std::mutex> lock(impl.render_mutex);
     if (!impl.ApplyPendingResize(out_error)) return false;
     if (src_w > 0 && src_h > 0) {
         impl.last_src_w = src_w;
@@ -414,17 +420,21 @@ bool VideoRenderer::PresentFrame(ID3D11Texture2D* nv12, UINT src_w, UINT src_h, 
 void VideoRenderer::Present(std::string& out_error) {
     if (!impl_) return;
     Impl& impl = *impl_;
+    std::lock_guard<std::mutex> lock(impl.render_mutex);
     if (!impl.ApplyPendingResize(out_error)) return;
     impl.DrawOverlay();
     impl.swapchain->Present(1, 0);
 }
 
 RECT VideoRenderer::PictureRect() const {
-    return impl_ ? impl_->picture_rect : RECT{0, 0, 0, 0};
+    if (!impl_) return RECT{0, 0, 0, 0};
+    std::lock_guard<std::mutex> lock(impl_->render_mutex);
+    return impl_->picture_rect;
 }
 
 void VideoRenderer::SetOverlay(OverlayState state) {
     if (!impl_) return;
+    std::lock_guard<std::mutex> lock(impl_->render_mutex);
     const DpiScale dpi = GetDpiScale(impl_->hwnd);
     LayoutOverlay(state, impl_->pending_w, impl_->pending_h, dpi.x, dpi.y);
     impl_->overlay = std::move(state);

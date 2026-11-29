@@ -11,7 +11,10 @@
 namespace nn::client {
 
 struct StreamWindowOptions {
-    bool enable_input = true;     // actual forwarding is wired up by the input task
+    bool enable_input = true;         // actual forwarding is wired up by the input task
+    bool quit_on_destroy = false;     // true only for --connect mode: destroying the stream
+                                      // window ends the process; in GUI mode the app returns
+                                      // to the main window instead
     std::wstring title = L"nnStream";
     // The window always starts maximized (windowed); fullscreen remains a runtime toggle.
 };

@@ -415,7 +415,7 @@ struct StreamWindow::Impl {
             case WM_DESTROY:
                 if (impl) {
                     KillTimer(hwnd, Impl::kStatsTimerId);
-                    impl->input.Unregister(hwnd);
+                    impl->input.Unregister(nullptr);
                     impl->ReleaseAllToHost();
                     impl->queue.Cancel();
                     if (impl->session && impl->session->IsConnected()) impl->session->Disconnect();
@@ -426,7 +426,7 @@ struct StreamWindow::Impl {
                         cb(L"已断开连接");
                     }
                 }
-                PostQuitMessage(0);
+                if (!impl || impl->options.quit_on_destroy) PostQuitMessage(0);
                 return 0;
             default:
                 break;
@@ -569,8 +569,12 @@ int RunDirect(HINSTANCE inst, const LaunchOptions& opt) {
 
     StreamWindowOptions options;
     options.enable_input = !opt.no_input && !IsLoopbackHost(opt.host);
+    options.quit_on_destroy = true; // --connect mode: the stream window is the whole process
     options.title = L"nnStream — " + Utf8ToWide(opt.host);
 
+    // Declared before the window on purpose: the window's teardown touches the session during
+    // destruction, so the session must outlive it.
+    Session session;
     StreamWindow window;
     std::string error;
     if (!window.Create(inst, options, error)) {
@@ -578,7 +582,6 @@ int RunDirect(HINSTANCE inst, const LaunchOptions& opt) {
         return 1;
     }
 
-    Session session;
     SessionConfig cfg{};
     cfg.width = opt.width;
     cfg.height = opt.height;

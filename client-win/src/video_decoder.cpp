@@ -357,14 +357,16 @@ struct VideoDecoder::Impl {
         return S_OK;
     }
 
-    // Copies a system-memory NV12 frame onto a texture. The two planes are gathered into one
-    // tightly packed buffer first, which is the layout UpdateSubresource() expects.
-    bool UploadSoftwareFrame(IMFMediaBuffer* buffer, ComPtr<ID3D11Texture2D>& texture, std::string& error) {
-        if (!device || !context) {
-            error = "软件解码需要 Direct3D 11 设备";
-            return false;
-        }
-        if (!upload_texture) {
+        // Keeps the staging texture at the decoder's current picture size: a host display-mode
+        // change resizes the output, and writing into a stale-size texture would go out of
+        // bounds.
+        bool EnsureUploadTexture(std::string& error) {
+            if (upload_texture) {
+                D3D11_TEXTURE2D_DESC desc{};
+                upload_texture->GetDesc(&desc);
+                if (desc.Width == width && desc.Height == height) return true;
+                upload_texture = nullptr;
+            }
             D3D11_TEXTURE2D_DESC desc{};
             desc.Width = width;
             desc.Height = height;
@@ -379,7 +381,17 @@ struct VideoDecoder::Impl {
                 error = "无法创建解码输出纹理 " + HresultText(hr);
                 return false;
             }
+            return true;
         }
+
+        // Copies a system-memory NV12 frame onto a texture. The two planes are gathered into one
+        // tightly packed buffer first, which is the layout UpdateSubresource() expects.
+        bool UploadSoftwareFrame(IMFMediaBuffer* buffer, ComPtr<ID3D11Texture2D>& texture, std::string& error) {
+            if (!device || !context) {
+                error = "软件解码需要 Direct3D 11 设备";
+                return false;
+            }
+            if (!EnsureUploadTexture(error)) return false;
 
         // Row stride and orientation come from the decoder's current output type: Y first, then
         // the interleaved UV plane; a negative stride means the image is stored bottom-up.

@@ -131,9 +131,21 @@ int InputSource::HandleRawInput(LPARAM lparam, const InputContext& ctx, HeldKeys
         max_data_size_ = size;
     }
     static thread_local std::vector<BYTE> buffer;
-    buffer.resize(size);
-    if (GetRawInputData(handle, RID_INPUT, buffer.data(), &size, sizeof(RAWINPUTHEADER)) == static_cast<UINT>(-1)) {
-        return 0;
+    UINT retry = 0;
+    for (;;) {
+        if (GetRawInputData(handle, RID_INPUT, buffer.data(), &size, sizeof(RAWINPUTHEADER)) != static_cast<UINT>(-1)) {
+            break;
+        }
+        // The cached size was too small for this device (keyboard and mouse differ): re-query,
+        // grow the cache and try once more — otherwise one input kind silently dies.
+        if (++retry > 2) return 0;
+        UINT needed = 0;
+        if (GetRawInputData(handle, RID_INPUT, nullptr, &needed, sizeof(RAWINPUTHEADER)) == static_cast<UINT>(-1)) {
+            return 0;
+        }
+        buffer.resize(needed);
+        size = needed;
+        max_data_size_ = needed;
     }
     const RAWINPUT* raw = reinterpret_cast<const RAWINPUT*>(buffer.data());
     if (raw->header.dwType != RIM_TYPEKEYBOARD && raw->header.dwType != RIM_TYPEMOUSE) return 0;
@@ -149,8 +161,11 @@ int InputSource::HandleRawInput(LPARAM lparam, const InputContext& ctx, HeldKeys
         // Local shortcuts swallow the whole press (the later releases of the modifiers still go
         // through the normal path, so the host never keeps a stuck Ctrl/Alt).
         if (pressed && ctx.hotkey_handler) {
-            const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-            const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+            // GetAsyncKeyState, not GetKeyState: the INPUTSINK window receives no legacy
+            // keyboard messages when unfocused, so the thread key-state table would be stale
+            // exactly when the hotkeys are needed most.
+            const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+            const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
             if (IsOverlayHotkey(ctrl, alt, key.VKey)) {
                 if (ctx.hotkey_handler(kHotkeyOverlay)) return forwarded;
             } else if (IsFullscreenHotkey(ctrl, alt, key.VKey)) {

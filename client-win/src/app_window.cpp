@@ -253,8 +253,8 @@ struct AppWindow::Impl {
         streaming = true;
         stream->SetOnClosed([this](std::wstring reason) {
             streaming = false;
+            stream.reset();  // window teardown reads the session, so it must go first
             session.reset();
-            stream.reset();
             ::ShowWindow(hwnd, SW_SHOW);
             SetStatus(std::move(reason));
         });
@@ -322,7 +322,10 @@ AppWindow::AppWindow(HINSTANCE inst) {
 
 AppWindow::~AppWindow() {
     if (impl_) {
-        if (impl_->connect_thread.joinable()) impl_->connect_thread.detach(); // never blocks teardown
+        // A Connect() in flight takes at most ~8 s (connect + handshake deadlines). Waiting is
+        // the price of not writing into freed memory; the thread only touches impl_ members and
+        // posts to a possibly-dead hwnd, which fails harmlessly after DestroyWindow.
+        if (impl_->connect_thread.joinable()) impl_->connect_thread.join();
         if (impl_->hwnd) DestroyWindow(impl_->hwnd);
         delete impl_;
         impl_ = nullptr;

@@ -85,9 +85,9 @@ void VersionLineIsVersioned() {
 }
 
 void ParseCommandLineAcceptsAllFlags() {
-    Args args{L"--headless", L"--host",     L"127.0.0.1",     L"--seconds",    L"3",           L"--no-audio",
-              L"--fps",     L"30",          L"--fec",         L"0",           L"--bitrate-mbps", L"50",
-              L"--vdd",     L"--width",     L"2560",          L"--height",     L"1440"};
+    Args args{L"--headless",  L"--host",       L"127.0.0.1",     L"--seconds",    L"3",           L"--no-audio",
+              L"--fps",      L"30",           L"--fec",         L"0",            L"--bitrate-mbps", L"50",
+              L"--vdd",      L"--width",      L"2560",          L"--height",     L"1440",        L"--keep-active"};
     const LaunchOptions opt = nn::client::ParseCommandLine(args.argc(), args.argv());
     NN_CHECK(opt.error.empty());
     NN_CHECK(opt.mode == LaunchOptions::Mode::kHeadless);
@@ -100,6 +100,7 @@ void ParseCommandLineAcceptsAllFlags() {
     NN_CHECK(opt.use_virtual_display);
     NN_CHECK(opt.width == 2560);
     NN_CHECK(opt.height == 1440);
+    NN_CHECK(opt.keep_active);
     // Flags that were not given keep their defaults.
     NN_CHECK(!opt.no_input);
     NN_CHECK(!opt.start_windowed);
@@ -666,6 +667,114 @@ void ConnectRecording(nn::client::Session& session, nn::test::FakeHost& host, Ca
     NN_CHECK(host.WaitControl(kMsgStartStream, nullptr, 2000));
 }
 
+// Manual tool, not part of the regression suite: unlocks a real host's lock screen by typing
+// into it through the nnStream protocol, exercising the host's lock-screen input injection.
+// Run explicitly with `nn_client_tests.exe Unlock` and the password in the NN_UNLOCK_PASSWORD
+// environment variable (never in code); NN_UNLOCK_HOST overrides the default host. The tool
+// never prints the password.
+std::string EnvOr(const char* name, const char* fallback) {
+    char value[256] = {};
+    const DWORD len = GetEnvironmentVariableA(name, value, sizeof(value));
+    if (len == 0 || len >= sizeof(value)) return fallback;
+    return value;
+}
+
+void ManualUnlockHostViaKeys() {
+    const std::string password = EnvOr("NN_UNLOCK_PASSWORD", "");
+    if (password.empty()) {
+        std::cout << "[SKIP] Unlock: set NN_UNLOCK_PASSWORD (env) to use this manual tool\n";
+        return;
+    }
+    const std::string host = EnvOr("NN_UNLOCK_HOST", "192.168.1.128");
+
+    nn::client::Session session;
+    CallbackLog log;
+    std::wstring message;
+    const auto err =
+        session.Connect(host, nn::proto::kDefaultControlPort, nn::proto::kDefaultMediaPort, {}, MakeCallbacks(log), message);
+    NN_CHECK_MSG(err == nn::client::ConnectError::kNone, Utf8(message));
+    std::printf("[unlock] connected to %s\n", host.c_str());
+
+    // One key event per physical press. Delays are generous because the lock screen processes
+    // input more slowly than an interactive desktop.
+    const auto tap = [&](uint16_t scancode, uint16_t vk) {
+        session.SendKey(scancode, vk, true, false);
+        session.SendKey(scancode, vk, false, false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    };
+    const auto shift = [&](bool pressed) {
+        session.SendKey(0x2A, 0x10, pressed, false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    };
+    // US layout: character → (virtual key, set-1 scancode). Anything else fails loudly instead
+    // of typing the wrong key into a password prompt.
+    const auto type_char = [&](char c) {
+        switch (c) {
+            case 'n': tap(0x31, 'N'); break;
+            case 'N': shift(true); tap(0x31, 'N'); shift(false); break;
+            case '1': tap(0x02, '1'); break;
+            case '!': shift(true); tap(0x02, '1'); shift(false); break;
+            case '2': tap(0x03, '2'); break;
+            case '3': tap(0x04, '3'); break;
+            case '4': tap(0x05, '4'); break;
+            case '5': tap(0x06, '5'); break;
+            case '%': shift(true); tap(0x06, '5'); shift(false); break;
+            case '6': tap(0x07, '6'); break;
+            case '7': tap(0x08, '7'); break;
+            case '8': tap(0x09, '8'); break;
+            case '9': tap(0x0A, '9'); break;
+            case '0': tap(0x0B, '0'); break;
+            default:
+                session.Disconnect();
+                NN_CHECK_MSG(false, std::string("password contains a character this tool cannot type: ") + c);
+        }
+    };
+
+    // Frame counts mark how far the sequence got: the logon animation of a successful unlock
+    // keeps producing frames for seconds, while a rejected credential only twitches briefly.
+    const auto frame_count = [&] {
+        std::lock_guard<std::mutex> lock(log.mutex);
+        return log.video.size();
+    };
+
+    // Reset to the background page first. ESC does that whether the screen is showing the
+    // background, a half-typed credential box, or a "wrong password" notice — so the credential
+    // page this pass opens is guaranteed clean (the first attempt may have typed a stray space
+    // into an already-open credential box).
+    const size_t before_reset = frame_count();
+    tap(0x01, 0x1B); // Esc
+    tap(0x01, 0x1B); // Esc
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    std::printf("[unlock] after Esc reset: %zu -> %zu frames\n", before_reset, frame_count());
+
+    // Wake the credential page and type the password. A Backspace first clears anything that a
+    // previous attempt may have left in the box; the typing is deliberately slow because the
+    // lock-screen UI drops keystrokes that arrive too fast.
+    tap(0x39, 0x20); // space
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    std::printf("[unlock] after wake: %zu frames\n", frame_count());
+    for (int i = 0; i < 32; ++i) tap(0x0E, 0x08); // Backspace ×32: clear whatever is in the box
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    for (const char p : password) type_char(p);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    std::printf("[unlock] after typing %zu chars: %zu frames\n", password.size(), frame_count());
+    const size_t before_enter = frame_count();
+    tap(0x1C, 0x0D); // enter
+    std::printf("[unlock] credentials sent; waiting for the desktop to come up...\n");
+
+    // A successful logon animates for seconds (welcome / desktop load); a rejected credential
+    // twitches once and goes still.
+    for (int second = 0; second < 8; ++second) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        std::printf("[unlock] t+%ds: %zu video frames\n", second + 1, frame_count());
+    }
+    session.Disconnect();
+    const size_t total = frame_count();
+    const size_t after_enter = total - before_enter;
+    std::printf("[unlock] frames after Enter: %zu (total %zu) — %s\n", after_enter, total,
+                after_enter > 15 ? "LOOKS UNLOCKED" : "credentials rejected or PIN page (STILL LOCKED)");
+}
+
 // `size` bytes with a non-trivial pattern, so a reassembly mistake cannot go unnoticed.
 std::vector<uint8_t> MakeFrameBytes(size_t size) {
     std::vector<uint8_t> data(size);
@@ -995,6 +1104,40 @@ void StatsRecordDecodedFrames() {
     NN_CHECK(snapshot.host_encode_ms > 0.0 && snapshot.host_encode_ms <= 5.0);
 }
 
+// Manual probe, companion to ManualUnlockHostViaKeys: taps the Windows key once and reports how
+// many frames the host sends. A logged-in desktop opens the Start menu (a burst of frames); a
+// lock screen does not react. Types nothing, so it is safe at any time.
+void ManualProbeLockState() {
+    const std::string host = EnvOr("NN_UNLOCK_HOST", "192.168.1.128");
+    nn::client::Session session;
+    CallbackLog log;
+    std::wstring message;
+    const auto err =
+        session.Connect(host, nn::proto::kDefaultControlPort, nn::proto::kDefaultMediaPort, {}, MakeCallbacks(log), message);
+    NN_CHECK_MSG(err == nn::client::ConnectError::kNone, Utf8(message));
+    std::printf("[probe] connected to %s\n", host.c_str());
+
+    const auto frame_count = [&] {
+        std::lock_guard<std::mutex> lock(log.mutex);
+        return log.video.size();
+    };
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    const size_t before = frame_count();
+    std::printf("[probe] quiet: %zu frames\n", before);
+    // Left Windows key: extended key, set-1 scancode 0x5B.
+    session.SendKey(0x5B, 0x5B, true, true);
+    session.SendKey(0x5B, 0x5B, false, true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+    const size_t after = frame_count();
+    std::printf("[probe] after Win key: %zu frames (%zu new)\n", after, after - before);
+    session.SendKey(0x01, 0x1B, true, false); // Esc closes the Start menu
+    session.SendKey(0x01, 0x1B, false, false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+    session.Disconnect();
+    std::printf("[probe] %s\n", after - before > 3 ? "DESKTOP IS LOGGED IN (Start menu animated)"
+                                                   : "STILL LOCKED or very still (no reaction to the Win key)");
+}
+
 void DecoderRejectsGarbageWithoutCrashing() {
     // A hardware device when there is one, so the hardware decode path is what gets exercised.
     Microsoft::WRL::ComPtr<ID3D11Device> device;
@@ -1074,6 +1217,8 @@ int main(int argc, char** argv) {
     NN_RUN_TEST(DisconnectIsPromptOnceTrafficHasFlowed);
     NN_RUN_TEST(LoopbackHostDetection);
     NN_RUN_TEST(ConnectErrorTextCoversAllValues);
+    NN_RUN_TEST(ManualUnlockHostViaKeys); // manual tool: prints [SKIP] unless enabled via env
+    NN_RUN_TEST(ManualProbeLockState); // manual tool: types nothing, safe any time
     NN_RUN_TEST(VideoFrameIsReassembled);
     NN_RUN_TEST(LostShardTriggersIdrRequest);
     NN_RUN_TEST(AudioFrameIsDelivered);

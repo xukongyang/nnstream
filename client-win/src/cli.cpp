@@ -62,6 +62,8 @@ LaunchOptions ParseCommandLine(int argc, wchar_t** argv) {
             opt.use_virtual_display = true;
         } else if (key == L"--no-audio") {
             opt.audio_enabled = false;
+        } else if (key == L"--keep-active") {
+            opt.keep_active = true;
         } else if (key == L"--connect" || key == L"--host") {
             const wchar_t* value = (i + 1 < argc) ? argv[i + 1] : nullptr;
             if (!value || !value[0]) {

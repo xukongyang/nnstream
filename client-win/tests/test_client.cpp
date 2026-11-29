@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "audio_jitter.hpp"
 #include "fake_host.hpp"
 #include "json_min.hpp"
 #include "layout.hpp"
@@ -1212,6 +1213,65 @@ void PictureRectZeroSize() {
     NN_CHECK(RectEquals(nn::client::ComputePictureRect(0, 0, 0, 0), 0, 0, 0, 0));
 }
 
+void JitterBufferWaitsForTarget() {
+    nn::client::JitterBuffer jb; // default: 1440-frame start threshold, 9600 cap
+    std::vector<int16_t> out(4000, 0);
+    NN_CHECK(jb.Read(out.data(), 240) == 0); // nothing buffered: silent
+    // 1000 frames is below the 30 ms gate (1440): still silent.
+    std::vector<int16_t> first(1000 * 2, 100);
+    jb.Push(first.data(), 1000);
+    NN_CHECK(jb.Read(out.data(), 240) == 0);
+    // Cross the gate: the first read yields the oldest frames, in order.
+    std::vector<int16_t> second(500 * 2, 55);
+    jb.Push(second.data(), 500);
+    const size_t got = jb.Read(out.data(), 240);
+    NN_CHECK(got == 240);
+    NN_CHECK(out[0] == 100 && out[479] == 100);
+    // Once playing, output continues below the gate: 1500 - 240 = 1260 frames left.
+    NN_CHECK(jb.Read(out.data(), 2000) == 1260);
+    // Drained completely: silent again, and the gate re-arms.
+    NN_CHECK(jb.Read(out.data(), 240) == 0);
+    NN_CHECK(jb.buffered_frames() == 0);
+}
+
+void JitterBufferPreservesOrder() {
+    nn::client::JitterBuffer jb(240, 4800);
+    for (int16_t fill : {int16_t{1}, int16_t{2}, int16_t{3}}) {
+        std::vector<int16_t> chunk(240 * 2, fill);
+        jb.Push(chunk.data(), 240);
+    }
+    std::vector<int16_t> out(720 * 2, 0);
+    NN_CHECK(jb.Read(out.data(), 720) == 720);
+    // Interleaved samples: each 240-frame segment is 480 samples of one fill value.
+    for (size_t i = 0; i < out.size(); ++i) {
+        const int16_t expected = static_cast<int16_t>(1 + i / 480);
+        NN_CHECK_MSG(out[i] == expected, std::to_string(i));
+    }
+}
+
+void JitterBufferDropsOldestWhenOverflowing() {
+    nn::client::JitterBuffer jb(240, 480);
+    // 600 frames with every sample = its own frame index.
+    std::vector<int16_t> chunk(600 * 2);
+    for (size_t i = 0; i < 600 * 2; ++i) chunk[i] = static_cast<int16_t>(i / 2);
+    jb.Push(chunk.data(), 600);
+    NN_CHECK(jb.buffered_frames() == 480);
+    std::vector<int16_t> out(480 * 2, 0);
+    NN_CHECK(jb.Read(out.data(), 480) == 480);
+    NN_CHECK(out[0] == 120); // the oldest 120 frames were dropped, frames 120..599 remain
+    NN_CHECK(out[out.size() - 1] == 599);
+}
+
+void JitterBufferReset() {
+    nn::client::JitterBuffer jb(240, 4800);
+    std::vector<int16_t> chunk(500 * 2, 7);
+    jb.Push(chunk.data(), 500);
+    jb.Reset();
+    NN_CHECK(jb.buffered_frames() == 0);
+    std::vector<int16_t> out(240 * 2, 0);
+    NN_CHECK(jb.Read(out.data(), 240) == 0);
+}
+
 void JsonParsesEscapes() {
     const auto v = nn::json::Value::Parse(R"({"k":"a\/b\\c\"d\be\ff\ng\rh\ti\u4e2d\ud83d\ude00"})");
     NN_CHECK(v.has_value());
@@ -1260,6 +1320,10 @@ int main(int argc, char** argv) {
     NN_RUN_TEST(PictureRectLetterboxesMismatchedAspect);
     NN_RUN_TEST(PictureRectUsesNewSourceSize);
     NN_RUN_TEST(PictureRectZeroSize);
+    NN_RUN_TEST(JitterBufferWaitsForTarget);
+    NN_RUN_TEST(JitterBufferPreservesOrder);
+    NN_RUN_TEST(JitterBufferDropsOldestWhenOverflowing);
+    NN_RUN_TEST(JitterBufferReset);
     NN_RUN_TEST(VideoFrameIsReassembled);
     NN_RUN_TEST(LostShardTriggersIdrRequest);
     NN_RUN_TEST(AudioFrameIsDelivered);

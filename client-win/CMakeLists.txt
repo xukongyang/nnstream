@@ -36,6 +36,7 @@ endif()
 add_executable(nnstream-client WIN32
     src/main.cpp
     src/app.cpp
+    src/audio_sink.cpp
     src/stream_window.cpp
     src/video_decoder.cpp
     src/video_renderer.cpp

@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "audio_sink.hpp"
 #include "layout.hpp"
 #include "stream_window.hpp"
 #include "messages.hpp"
@@ -93,6 +94,7 @@ struct StreamWindow::Impl {
     VideoRenderer renderer;
     VideoDecoder decoder; // created and used on the video thread only
     FrameQueue queue;
+    AudioSink audio; // network thread pushes into it; its own render thread plays out
     Session* session = nullptr;
     std::function<void(std::wstring)> on_closed;
     std::thread video_thread;
@@ -234,9 +236,11 @@ StreamWindow::~StreamWindow() {
 SessionCallbacks StreamWindow::MakeCallbacks() {
     SessionCallbacks callbacks;
     if (!impl_) return callbacks;
-    // The video hook feeds this window's queue; the disconnect hook is installed by the owner
-    // (RunDirect) because it also needs to tear the window down.
+    // The video hook feeds this window's queue and the audio hook its jitter buffer; the
+    // disconnect hook is installed by the owner (RunDirect) because it also needs to tear the
+    // window down.
     callbacks.on_video_frame = [impl = impl_](VideoFrame&& frame) { impl->queue.Push(std::move(frame)); };
+    callbacks.on_audio = [impl = impl_](const int16_t* pcm, size_t frames) { impl->audio.Submit(pcm, frames); };
     return callbacks;
 }
 
@@ -290,6 +294,11 @@ bool StreamWindow::Create(HINSTANCE inst, StreamWindowOptions opt, std::string& 
 void StreamWindow::AttachSession(Session* session) {
     if (!impl_ || !session) return;
     impl_->session = session;
+    // Audio failure is not fatal to the stream: report it and continue video-only.
+    std::string audio_error;
+    if (!impl_->audio.Start(audio_error)) {
+        OutputDebugStringW((L"[audio] " + Utf8ToWide(audio_error)).c_str());
+    }
     impl_->video_thread = std::thread([impl = impl_] { impl->VideoThread(); });
 }
 

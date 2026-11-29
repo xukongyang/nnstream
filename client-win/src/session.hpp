@@ -1,6 +1,8 @@
 #pragma once
 
 #include "nnstream/protocol.hpp"
+#include "nnstream/stats.hpp"
+#include "nnstream/video_packetizer.hpp"
 
 #include <winsock2.h>
 
@@ -54,9 +56,11 @@ struct SessionCallbacks {
     // Invoked on the UDP receive thread. Must return promptly (enqueue the frame); blocking here
     // drops packets.
     std::function<void(VideoFrame&&)> on_video_frame;
-    // Invoked on the UDP receive thread; 48 kHz stereo PCM16, interleaved.
+    // Invoked on the UDP receive thread; 48 kHz stereo PCM16, interleaved. The pointer refers to
+    // the receive buffer and is only valid until the callback returns — copy what is needed.
     std::function<void(const int16_t* stereo_pcm, size_t frames)> on_audio;
-    // Invoked on the TCP receive thread. Must not call Disconnect() — post a message instead.
+    // Invoked at most once per connection when the host goes away, on the TCP receive thread or
+    // the ping thread. Must not call Disconnect() from inside — tell the owner instead.
     std::function<void(std::wstring reason)> on_disconnected;
 };
 
@@ -89,6 +93,13 @@ public:
     void SendKey(uint16_t scancode, uint16_t vk_code, bool pressed, bool extended);
     void RequestIdr();
 
+    // Feeds the FPS / bitrate / decode-time figures: call once per presented frame, with
+    // decode_ms = how long that frame took to decode and host_encode_ms taken from VideoFrame.
+    void RecordDecodedFrame(size_t frame_bytes, double decode_ms, double host_encode_ms);
+
+    // The stream as this client sees it. Safe from any thread.
+    nn::stats::StreamStatsSnapshot StatsSnapshot() const;
+
 private:
     bool SendControl(proto::ControlMsgType type, const void* payload, uint32_t len);
     void SendUdp(proto::UdpPacketType type, const void* payload, uint16_t len);
@@ -97,6 +108,9 @@ private:
     void TcpRecvLoop();
     void UdpRecvLoop();
     void PingLoop();
+    void HandleUdpDatagram(const uint8_t* data, size_t len);
+    bool HandleControlMessage(uint16_t msg_type, const std::vector<uint8_t>& payload); // true = drop the link
+    void OnConnectionLost(const std::wstring& reason);
 
     std::atomic<bool> running_{false};
     std::atomic<bool> connected_{false};
@@ -111,6 +125,11 @@ private:
     std::thread tcp_thread_;
     std::thread udp_thread_;
     std::thread ping_thread_;
+
+    mutable std::mutex stats_mutex_;
+    nn::stats::RollingStats stats_; // guarded by stats_mutex_
+    nn::net::VideoDepacketizer depacketizer_{3}; // UDP receive thread only
+    std::atomic<uint64_t> last_udp_rx_us_{0}; // liveness: last valid datagram from the host
 };
 
 // True for 127.x.x.x addresses and "localhost" (case-insensitive): connecting to the machine

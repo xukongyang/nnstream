@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <ws2tcpip.h>
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cstring>
@@ -18,6 +19,10 @@ constexpr int kSendTimeoutMs = 4000;        // after the handshake: a control se
 constexpr int kSocketBufferSize = 8 * 1024 * 1024; // room for 4K bursts at 200 Mbps
 constexpr auto kPingInterval = std::chrono::milliseconds(500);
 constexpr DWORD kPollTimeoutMs = 250; // receive loops re-check Stop() at least this often
+constexpr uint32_t kMaxControlPayloadBytes = 4 * 1024 * 1024; // same cap as the host's own receiver
+// The host answers every Ping and streams media continuously, so this much silence on UDP means
+// it is gone — even though nothing ever closes the TCP socket from our side.
+constexpr auto kHostSilenceTimeout = std::chrono::seconds(4);
 
 uint64_t NowMicros() {
     using namespace std::chrono;
@@ -251,6 +256,12 @@ ConnectError Session::Connect(const std::string& host, uint16_t control_port, ui
     server_info_.has_virtual_display_driver = server_hello.has_virtual_display_driver != 0;
     server_info_.has_vigem_driver = server_hello.has_vigem_driver != 0;
     callbacks_ = std::move(callbacks);
+    depacketizer_.Reset();
+    {
+        std::lock_guard<std::mutex> lock(stats_mutex_);
+        stats_ = nn::stats::RollingStats{};
+    }
+    last_udp_rx_us_ = NowMicros();
     connected_ = true;
     running_ = true;
 
@@ -282,8 +293,9 @@ void Session::Disconnect() {
         SendControl(proto::ControlMsgType::StopStream, nullptr, 0);
     }
     running_ = false;
-    // shutdown() wakes a recv() blocked in the receive loop. Sockets are closed only once the
-    // loops have exited, so a handle can never be reused underneath a loop that still holds it.
+    // shutdown() nudges the host's receive loop. The loops stop through their poll timeouts,
+    // not through shutdown(): see the note in Connect(). Sockets are closed only once the loops
+    // have exited, so a handle can never be reused underneath a loop that still holds it.
     if (tcp_ != INVALID_SOCKET) shutdown(tcp_, SD_BOTH);
     JoinThreads();
     CloseSockets();
@@ -319,16 +331,52 @@ void Session::JoinThreads() {
 }
 
 void Session::TcpRecvLoop() {
-    // Drains the control channel and notices when the host goes away. Message dispatch belongs
-    // to the receive-path work. recv() returns WSAETIMEDOUT every kPollTimeoutMs, which is the
-    // loop's chance to observe running_ (see the note in Connect()).
-    uint8_t buf[4096];
+    std::vector<uint8_t> rx;
+    uint8_t chunk[4096];
     while (running_.load()) {
-        const int n = recv(tcp_, reinterpret_cast<char*>(buf), sizeof(buf), 0);
-        if (n > 0) continue;
-        if (n == 0) break; // orderly close by the host
-        if (WSAGetLastError() != WSAETIMEDOUT) break;
+        const int n = recv(tcp_, reinterpret_cast<char*>(chunk), sizeof(chunk), 0);
+        if (n == 0) {
+            OnConnectionLost(L"与主机的连接已断开"); // the host closed its end
+            return;
+        }
+        if (n < 0) {
+            // recv() reports WSAETIMEDOUT every kPollTimeoutMs. That is only the loop's chance to
+            // notice Stop(); whatever is half-assembled in `rx` is kept for the next read.
+            if (WSAGetLastError() == WSAETIMEDOUT) continue;
+            OnConnectionLost(L"与主机的连接已断开");
+            return;
+        }
+        rx.insert(rx.end(), chunk, chunk + n);
+        for (;;) {
+            if (rx.size() < sizeof(proto::ControlHeader)) break;
+            proto::ControlHeader header{};
+            std::memcpy(&header, rx.data(), sizeof(header));
+            if (header.magic != proto::kMagic || header.payload_len > kMaxControlPayloadBytes) {
+                // Something that is not an nnStream host, or a host that is misbehaving.
+                OnConnectionLost(L"主机发来了无法识别的控制消息");
+                return;
+            }
+            if (rx.size() < sizeof(header) + header.payload_len) break;
+            const std::vector<uint8_t> payload(rx.begin() + sizeof(header),
+                                               rx.begin() + sizeof(header) + header.payload_len);
+            rx.erase(rx.begin(), rx.begin() + sizeof(header) + header.payload_len);
+            if (HandleControlMessage(header.msg_type, payload)) return;
+        }
     }
+}
+
+bool Session::HandleControlMessage(uint16_t msg_type, const std::vector<uint8_t>& payload) {
+    if (static_cast<proto::ControlMsgType>(msg_type) != proto::ControlMsgType::ServerError) {
+        // CursorShapeUpdate (the cursor is visible in the video), GamepadRumble (no gamepad
+        // passthrough here) and DisplayColorInfo (SDR only): read and ignored.
+        return false;
+    }
+    // The current host never sends ServerError, but the protocol defines it: honour it instead
+    // of sitting on a connection that will not produce anything.
+    std::wstring reason = L"主机报告了错误";
+    if (!payload.empty()) reason += L"：" + ToWide(std::string(payload.begin(), payload.end()));
+    OnConnectionLost(reason);
+    return true;
 }
 
 void Session::UdpRecvLoop() {
@@ -342,9 +390,79 @@ void Session::UdpRecvLoop() {
         timeval timeout{};
         timeout.tv_usec = static_cast<long>(kPollTimeoutMs) * 1000;
         if (select(0, &read_fds, nullptr, nullptr, &timeout) <= 0) continue;
-        while (recvfrom(udp_, reinterpret_cast<char*>(buf.data()), static_cast<int>(buf.size()), 0, nullptr, nullptr) > 0) {
-            // Drained here; dispatch arrives with the receive-path work.
+        for (;;) {
+            const int n = recvfrom(udp_, reinterpret_cast<char*>(buf.data()), static_cast<int>(buf.size()), 0, nullptr, nullptr);
+            if (n <= 0) break; // WSAEWOULDBLOCK: drained for now
+            HandleUdpDatagram(buf.data(), static_cast<size_t>(n));
         }
+    }
+}
+
+void Session::HandleUdpDatagram(const uint8_t* data, size_t len) {
+    if (len < sizeof(proto::UdpHeader)) return;
+    proto::UdpHeader header{};
+    std::memcpy(&header, data, sizeof(header));
+    if (header.magic != proto::kMagic) return;
+    const uint8_t* body = data + sizeof(header);
+    // The host states the payload length exactly. A mismatch means the datagram was cut short
+    // on the way, so nothing in it can be trusted: drop it rather than parse a partial header.
+    if (header.payload_len != len - sizeof(header)) return;
+    const size_t payload_len = header.payload_len;
+    last_udp_rx_us_ = NowMicros();
+
+    switch (static_cast<proto::UdpPacketType>(header.packet_type)) {
+        case proto::UdpPacketType::VideoShard: {
+            const nn::net::DepacketizerResult result = depacketizer_.PushDatagram(data, len);
+            if (result.request_idr) {
+                proto::VideoFeedbackPacket feedback{};
+                feedback.last_complete_frame_id = depacketizer_.LastDeliveredFrameId();
+                feedback.lost_frame_id = result.dropped_frame_id;
+                feedback.request_idr = 1;
+                SendUdp(proto::UdpPacketType::VideoFeedback, &feedback, sizeof(feedback));
+            }
+            if (result.frame_ready) {
+                {
+                    std::lock_guard<std::mutex> lock(stats_mutex_);
+                    stats_.SetLossCounters(depacketizer_.FecRecoveredStripes(), depacketizer_.DroppedFrames());
+                }
+                if (callbacks_.on_video_frame) {
+                    VideoFrame frame;
+                    frame.frame_id = result.frame.frame_id;
+                    frame.capture_ts_us = result.frame.capture_ts_us;
+                    frame.frame_flags = result.frame.frame_flags;
+                    frame.host_encode_10us = result.frame.host_encode_10us;
+                    frame.codec = result.frame.codec;
+                    frame.data = std::move(result.frame.data);
+                    callbacks_.on_video_frame(std::move(frame));
+                }
+            }
+            break;
+        }
+        case proto::UdpPacketType::AudioFrame: {
+            if (payload_len < sizeof(proto::AudioPacketHeader)) return;
+            proto::AudioPacketHeader audio{};
+            std::memcpy(&audio, body, sizeof(audio));
+            // The host always sends 48 kHz stereo PCM16 in 5 ms chunks; anything else is skipped.
+            if (audio.format != 2 || audio.sample_rate != 48000 || audio.channels != 2) return;
+            const size_t frames = (payload_len - sizeof(audio)) / (2 * sizeof(int16_t));
+            if (frames > 0 && callbacks_.on_audio) {
+                callbacks_.on_audio(reinterpret_cast<const int16_t*>(body + sizeof(audio)), frames);
+            }
+            break;
+        }
+        case proto::UdpPacketType::Pong: {
+            if (payload_len < sizeof(proto::PingPacket)) return;
+            proto::PingPacket pong{};
+            std::memcpy(&pong, body, sizeof(pong));
+            const uint64_t now = NowMicros();
+            if (now >= pong.client_send_ts_us) {
+                std::lock_guard<std::mutex> lock(stats_mutex_);
+                stats_.RecordRtt(static_cast<double>(now - pong.client_send_ts_us) / 1000.0);
+            }
+            break;
+        }
+        default:
+            return; // input echo, feedback, other clients' traffic, malformed packets
     }
 }
 
@@ -356,7 +474,23 @@ void Session::PingLoop() {
         ping.seq = ping_seq_++;
         ping.client_send_ts_us = NowMicros();
         SendUdp(proto::UdpPacketType::Ping, &ping, sizeof(ping));
+
+        // Liveness. A lost host never closes the TCP connection, so without this check the
+        // client would sit on a frozen picture forever.
+        const uint64_t silence_us = NowMicros() - last_udp_rx_us_.load();
+        if (silence_us > static_cast<uint64_t>(kHostSilenceTimeout.count()) * 1000000ULL) {
+            OnConnectionLost(L"主机已无响应，网络可能已断开");
+            return;
+        }
     }
+}
+
+void Session::OnConnectionLost(const std::wstring& reason) {
+    // connected_ doubles as the "already reported" flag, so the callback fires exactly once per
+    // connection — and not at all when the owner hung up first.
+    if (!connected_.exchange(false)) return;
+    running_ = false; // stops the other loops; the owner's Disconnect() closes the sockets
+    if (callbacks_.on_disconnected) callbacks_.on_disconnected(reason);
 }
 
 bool Session::SendControl(proto::ControlMsgType type, const void* payload, uint32_t len) {
@@ -423,6 +557,16 @@ void Session::SendKey(uint16_t scancode, uint16_t vk_code, bool pressed, bool ex
 
 void Session::RequestIdr() {
     SendControl(proto::ControlMsgType::RequestIdr, nullptr, 0);
+}
+
+void Session::RecordDecodedFrame(size_t frame_bytes, double decode_ms, double host_encode_ms) {
+    std::lock_guard<std::mutex> lock(stats_mutex_);
+    stats_.RecordFrame(NowMicros(), frame_bytes, decode_ms, host_encode_ms);
+}
+
+nn::stats::StreamStatsSnapshot Session::StatsSnapshot() const {
+    std::lock_guard<std::mutex> lock(stats_mutex_);
+    return stats_.Snapshot(NowMicros());
 }
 
 bool IsLoopbackHost(const std::string& host) {

@@ -34,6 +34,8 @@ public:
     //   "silent"            accept TCP but never send a byte
     //   "badversion"        reply with ServerHello.protocol_version = 99
     //   "close_after_hello" reply with a valid ServerHello, then close the connection
+    //   "blackhole"         complete the handshake, then never send another UDP packet — the
+    //                       process is alive but unreachable, as after a power or network loss
     bool Start(std::string_view behavior) {
         Stop();
         behavior_ = std::string(behavior);
@@ -112,6 +114,24 @@ public:
     void CloseControl() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (tcp_sock_ != INVALID_SOCKET) shutdown(tcp_sock_, SD_BOTH);
+    }
+
+    // Writes raw bytes to the control connection: lets a test send a malformed header, or send
+    // one message in several pieces with delays in between.
+    bool SendControlBytes(const void* data, size_t len) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (tcp_sock_ == INVALID_SOCKET) return false;
+        return SendAll(tcp_sock_, data, len);
+    }
+
+    // Sends one well-formed control message (header + payload) that expects no processing.
+    bool SendControlMessage(uint16_t msg_type, const void* payload, size_t len) {
+        proto::ControlHeader header{};
+        header.magic = proto::kMagic;
+        header.msg_type = msg_type;
+        header.payload_len = static_cast<uint32_t>(len);
+        return SendControlBytes(&header, sizeof(header)) &&
+               (len == 0 || SendControlBytes(payload, len));
     }
 
     void Stop() {
@@ -304,7 +324,7 @@ private:
                 if (client_udp_port_ == 0) client_udp_port_ = last_udp_src_port_;
             }
 
-            if (uh.packet_type == static_cast<uint8_t>(proto::UdpPacketType::Ping) &&
+            if (behavior_ != "blackhole" && uh.packet_type == static_cast<uint8_t>(proto::UdpPacketType::Ping) &&
                 body_len == sizeof(proto::PingPacket)) {
                 uint8_t pong[sizeof(proto::UdpHeader) + sizeof(proto::PingPacket)];
                 proto::UdpHeader ph = uh;

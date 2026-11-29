@@ -3,6 +3,7 @@
 #include "json_min.hpp"
 #include "messages.hpp"
 #include "nnstream/protocol.hpp"
+#include "nnstream/video_packetizer.hpp"
 #include "session.hpp"
 #include "settings.hpp"
 #include "version.hpp"
@@ -17,6 +18,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <iostream>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -604,6 +606,393 @@ void ConnectErrorTextCoversAllValues() {
     NN_CHECK(connect_failed.find(host) != std::wstring::npos && connect_failed.find(detail) != std::wstring::npos);
 }
 
+// ---- Session receive path ----
+
+constexpr uint8_t kUdpVideoShard = static_cast<uint8_t>(nn::proto::UdpPacketType::VideoShard);
+constexpr uint8_t kUdpAudioFrame = static_cast<uint8_t>(nn::proto::UdpPacketType::AudioFrame);
+constexpr uint8_t kUdpVideoFeedback = static_cast<uint8_t>(nn::proto::UdpPacketType::VideoFeedback);
+constexpr uint16_t kMsgServerError = static_cast<uint16_t>(nn::proto::ControlMsgType::ServerError);
+constexpr uint16_t kMsgGamepadRumble = static_cast<uint16_t>(nn::proto::ControlMsgType::GamepadRumble);
+constexpr uint16_t kMsgCursorShape = static_cast<uint16_t>(nn::proto::ControlMsgType::CursorShapeUpdate);
+constexpr uint16_t kMsgDisplayColor = static_cast<uint16_t>(nn::proto::ControlMsgType::DisplayColorInfo);
+
+// Records everything the session callbacks deliver, with a condition variable to wait on.
+struct CallbackLog {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::vector<nn::client::VideoFrame> video;
+    std::vector<size_t> audio_frames;
+    std::vector<int16_t> first_audio_samples; // first 8 samples of the first audio callback
+    std::vector<std::wstring> disconnects;
+};
+
+nn::client::SessionCallbacks MakeCallbacks(CallbackLog& log) {
+    nn::client::SessionCallbacks callbacks;
+    callbacks.on_video_frame = [&log](nn::client::VideoFrame&& frame) {
+        std::lock_guard<std::mutex> lock(log.mutex);
+        log.video.push_back(std::move(frame));
+        log.cv.notify_all();
+    };
+    callbacks.on_audio = [&log](const int16_t* pcm, size_t frames) {
+        std::lock_guard<std::mutex> lock(log.mutex);
+        log.audio_frames.push_back(frames);
+        if (log.first_audio_samples.empty()) {
+            for (size_t i = 0; i < frames && i < 8; ++i) log.first_audio_samples.push_back(pcm[i]);
+        }
+        log.cv.notify_all();
+    };
+    callbacks.on_disconnected = [&log](std::wstring reason) {
+        std::lock_guard<std::mutex> lock(log.mutex);
+        log.disconnects.push_back(std::move(reason));
+        log.cv.notify_all();
+    };
+    return callbacks;
+}
+
+// Blocks until ready() holds (evaluated under the log's lock) or the timeout expires.
+template <typename Predicate>
+bool WaitFor(CallbackLog& log, Predicate ready, int timeout_ms) {
+    std::unique_lock<std::mutex> lock(log.mutex);
+    return log.cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&] { return ready(); });
+}
+
+// Connects with callbacks that record into `log`, then drains StartStream from the host's queue.
+void ConnectRecording(nn::client::Session& session, nn::test::FakeHost& host, CallbackLog& log) {
+    std::wstring message;
+    const auto err = session.Connect("127.0.0.1", host.control_port(), host.media_port(), {}, MakeCallbacks(log), message);
+    NN_CHECK_MSG(err == nn::client::ConnectError::kNone, Utf8(message));
+    NN_CHECK(host.WaitControl(kMsgStartStream, nullptr, 2000));
+}
+
+// `size` bytes with a non-trivial pattern, so a reassembly mistake cannot go unnoticed.
+std::vector<uint8_t> MakeFrameBytes(size_t size) {
+    std::vector<uint8_t> data(size);
+    for (size_t i = 0; i < size; ++i) data[i] = static_cast<uint8_t>(i * 7 + 3);
+    return data;
+}
+
+// One AudioFrame datagram carrying `frames` stereo PCM16 samples; sample i of a channel is i - 240.
+std::vector<uint8_t> MakeAudioPacket(uint32_t seq, size_t frames) {
+    const size_t pcm_bytes = frames * 2 * sizeof(int16_t);
+    std::vector<uint8_t> packet(sizeof(nn::proto::UdpHeader) + sizeof(nn::proto::AudioPacketHeader) + pcm_bytes);
+    auto* header = reinterpret_cast<nn::proto::UdpHeader*>(packet.data());
+    header->magic = nn::proto::kMagic;
+    header->packet_type = kUdpAudioFrame;
+    header->payload_len = static_cast<uint16_t>(sizeof(nn::proto::AudioPacketHeader) + pcm_bytes);
+    auto* audio = reinterpret_cast<nn::proto::AudioPacketHeader*>(packet.data() + sizeof(nn::proto::UdpHeader));
+    audio->seq = seq;
+    audio->timestamp_us = 999;
+    audio->sample_rate = 48000;
+    audio->channels = 2;
+    audio->format = 2; // PCM16
+    auto* pcm = reinterpret_cast<int16_t*>(packet.data() + sizeof(nn::proto::UdpHeader) +
+                                           sizeof(nn::proto::AudioPacketHeader));
+    for (size_t i = 0; i < frames * 2; ++i) pcm[i] = static_cast<int16_t>(i / 2 - 240);
+    return packet;
+}
+
+void VideoFrameIsReassembled() {
+    nn::test::FakeHost host;
+    NN_CHECK(host.Start("normal"));
+    nn::client::Session session;
+    CallbackLog log;
+    ConnectRecording(session, host, log);
+
+    const std::vector<uint8_t> frame_data = MakeFrameBytes(4000);
+    nn::net::VideoPacketizer packetizer;
+    const auto packets = packetizer.Packetize(7, frame_data.data(), frame_data.size(), 12345,
+                                              nn::proto::kVideoFlagIdr, nn::proto::CodecType::Hevc8Bit, 0, 20000, 30, 250);
+    NN_CHECK(packets.datagrams.size() > 1);
+    for (const auto& datagram : packets.datagrams) {
+        host.SendUdpToClient(datagram.bytes.data(), datagram.bytes.size());
+    }
+
+    NN_CHECK(WaitFor(log, [&] { return !log.video.empty(); }, 2000));
+    NN_CHECK(log.video.size() == 1);
+    const auto& frame = log.video[0];
+    NN_CHECK(frame.frame_id == 7);
+    NN_CHECK(frame.capture_ts_us == 12345);
+    NN_CHECK(frame.frame_flags == nn::proto::kVideoFlagIdr);
+    NN_CHECK(frame.host_encode_10us == 250);
+    NN_CHECK(frame.codec == nn::proto::CodecType::Hevc8Bit);
+    NN_CHECK(frame.data == frame_data);
+    NN_CHECK(log.disconnects.empty());
+}
+
+void LostShardTriggersIdrRequest() {
+    nn::test::FakeHost host;
+    NN_CHECK(host.Start("normal"));
+    nn::client::Session session;
+    CallbackLog log;
+    ConnectRecording(session, host, log);
+
+    const std::vector<uint8_t> data = MakeFrameBytes(4000);
+    nn::net::VideoPacketizer packetizer;
+    // Frame 10 arrives without its second shard and cannot be repaired (no FEC parity).
+    const auto partial = packetizer.Packetize(10, data.data(), data.size(), 1000, 0,
+                                              nn::proto::CodecType::Hevc8Bit, 0, 20000, 30, 0);
+    NN_CHECK(partial.datagrams.size() > 1);
+    host.SendUdpToClient(partial.datagrams[0].bytes.data(), partial.datagrams[0].bytes.size());
+    // The next complete frame evicts the gap, which must make the client ask for a keyframe.
+    const auto complete = packetizer.Packetize(11, data.data(), data.size(), 1033, 0,
+                                               nn::proto::CodecType::Hevc8Bit, 0, 20000, 30, 0);
+    for (const auto& datagram : complete.datagrams) {
+        host.SendUdpToClient(datagram.bytes.data(), datagram.bytes.size());
+    }
+
+    NN_CHECK(WaitFor(log, [&] { return !log.video.empty(); }, 2000));
+    NN_CHECK(log.video.size() == 1);
+    NN_CHECK(log.video[0].frame_id == 11);
+
+    std::vector<uint8_t> body;
+    NN_CHECK(host.WaitUdp(kUdpVideoFeedback, &body, 2000));
+    NN_CHECK(body.size() == sizeof(nn::proto::VideoFeedbackPacket));
+    nn::proto::VideoFeedbackPacket feedback{};
+    std::memcpy(&feedback, body.data(), sizeof(feedback));
+    NN_CHECK(feedback.request_idr == 1);
+    NN_CHECK(feedback.lost_frame_id == 10);
+}
+
+void AudioFrameIsDelivered() {
+    nn::test::FakeHost host;
+    NN_CHECK(host.Start("normal"));
+    nn::client::Session session;
+    CallbackLog log;
+    ConnectRecording(session, host, log);
+
+    const std::vector<uint8_t> packet = MakeAudioPacket(3, 240); // 240 frames = 960 bytes
+    NN_CHECK(packet.size() == sizeof(nn::proto::UdpHeader) + sizeof(nn::proto::AudioPacketHeader) + 960);
+    host.SendUdpToClient(packet.data(), packet.size());
+
+    NN_CHECK(WaitFor(log, [&] { return !log.audio_frames.empty(); }, 2000));
+    NN_CHECK(log.audio_frames.size() == 1);
+    NN_CHECK(log.audio_frames[0] == 240);
+    NN_CHECK(log.first_audio_samples.size() == 8);
+    // Both channels carry the same ramp: interleaved sample j is (j / 2) - 240.
+    for (size_t j = 0; j < 8; ++j) {
+        const auto expected = static_cast<int16_t>(static_cast<int>(j / 2) - 240);
+        NN_CHECK(log.first_audio_samples[j] == expected);
+    }
+}
+
+void PongUpdatesRtt() {
+    nn::test::FakeHost host;
+    NN_CHECK(host.Start("normal"));
+    nn::client::Session session;
+    CallbackLog log;
+    ConnectRecording(session, host, log);
+
+    // The client pings every 500 ms; two round trips is enough for one smoothed sample.
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    const auto stats = session.StatsSnapshot();
+    NN_CHECK(stats.rtt_ms > 0.0);
+    NN_CHECK(stats.rtt_ms < 50.0);
+}
+
+void TcpCloseInvokesDisconnected() {
+    nn::test::FakeHost host;
+    NN_CHECK(host.Start("normal"));
+    nn::client::Session session;
+    CallbackLog log;
+    ConnectRecording(session, host, log);
+
+    host.CloseControl();
+    NN_CHECK(WaitFor(log, [&] { return !log.disconnects.empty(); }, 2000));
+    NN_CHECK(log.disconnects.size() == 1);
+    NN_CHECK(log.disconnects[0] == L"与主机的连接已断开");
+    NN_CHECK(!session.IsConnected());
+
+    // Reported exactly once, even though the pings keep going out until the owner disconnects.
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    NN_CHECK(log.disconnects.size() == 1);
+    session.Disconnect();
+}
+
+void MalformedUdpIsIgnored() {
+    nn::test::FakeHost host;
+    NN_CHECK(host.Start("normal"));
+    nn::client::Session session;
+    CallbackLog log;
+    ConnectRecording(session, host, log);
+
+    // Random junk of every length up to 600 bytes. The first four bytes are zeroed so that by
+    // sheer chance none of it can look like the protocol magic.
+    std::mt19937 rng(1234);
+    std::vector<uint8_t> junk(600);
+    for (int i = 0; i < 1000; ++i) {
+        const size_t len = rng() % (junk.size() + 1);
+        for (size_t k = 0; k < len; ++k) junk[k] = static_cast<uint8_t>(rng() & 0xFF);
+        if (len >= 4) junk[0] = junk[1] = junk[2] = junk[3] = 0;
+        host.SendUdpToClient(junk.data(), len);
+    }
+    // A video shard with the wrong magic.
+    std::vector<uint8_t> shard(64);
+    auto* bad_header = reinterpret_cast<nn::proto::UdpHeader*>(shard.data());
+    bad_header->magic = 0xDEADBEEFu;
+    bad_header->packet_type = kUdpVideoShard;
+    bad_header->payload_len = 56;
+    host.SendUdpToClient(shard.data(), shard.size());
+    // An audio packet whose header is cut off after four bytes.
+    std::vector<uint8_t> cut(sizeof(nn::proto::UdpHeader) + 4);
+    auto* cut_header = reinterpret_cast<nn::proto::UdpHeader*>(cut.data());
+    cut_header->magic = nn::proto::kMagic;
+    cut_header->packet_type = kUdpAudioFrame;
+    cut_header->payload_len = 4;
+    host.SendUdpToClient(cut.data(), cut.size());
+    // An audio packet that claims more payload than the datagram carries.
+    std::vector<uint8_t> inflated = MakeAudioPacket(4, 240);
+    reinterpret_cast<nn::proto::UdpHeader*>(inflated.data())->payload_len += 64;
+    host.SendUdpToClient(inflated.data(), inflated.size());
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    NN_CHECK(session.IsConnected());
+    NN_CHECK(log.video.empty());
+    NN_CHECK(log.audio_frames.empty());
+    NN_CHECK(log.disconnects.empty());
+}
+
+void OversizedControlPayloadDisconnects() {
+    nn::test::FakeHost host;
+    NN_CHECK(host.Start("normal"));
+    nn::client::Session session;
+    CallbackLog log;
+    ConnectRecording(session, host, log);
+
+    // Announces 2 GB of payload and sends none: the client must refuse it, not wait for it.
+    nn::proto::ControlHeader header{};
+    header.magic = nn::proto::kMagic;
+    header.msg_type = kMsgDisplayColor;
+    header.payload_len = 0x7FFFFFFFu;
+    NN_CHECK(host.SendControlBytes(&header, sizeof(header)));
+
+    NN_CHECK(WaitFor(log, [&] { return !log.disconnects.empty(); }, 2000));
+    NN_CHECK(log.disconnects.size() == 1);
+    NN_CHECK(!session.IsConnected());
+    session.Disconnect();
+}
+
+void BadMagicControlHeaderDisconnects() {
+    nn::test::FakeHost host;
+    NN_CHECK(host.Start("normal"));
+    nn::client::Session session;
+    CallbackLog log;
+    ConnectRecording(session, host, log);
+
+    nn::proto::ControlHeader header{};
+    header.magic = 0x12345678u; // not nnStream's "NNS1": something else is on this port
+    header.msg_type = kMsgDisplayColor;
+    header.payload_len = 0;
+    NN_CHECK(host.SendControlBytes(&header, sizeof(header)));
+
+    NN_CHECK(WaitFor(log, [&] { return !log.disconnects.empty(); }, 2000));
+    NN_CHECK(log.disconnects.size() == 1);
+    NN_CHECK(!session.IsConnected());
+    session.Disconnect();
+}
+
+void ServerErrorDisconnectsWithHostText() {
+    nn::test::FakeHost host;
+    NN_CHECK(host.Start("normal"));
+    nn::client::Session session;
+    CallbackLog log;
+    ConnectRecording(session, host, log);
+
+    const std::string text = "encoder init failed";
+    NN_CHECK(host.SendControlMessage(kMsgServerError, text.data(), text.size()));
+
+    NN_CHECK(WaitFor(log, [&] { return !log.disconnects.empty(); }, 2000));
+    NN_CHECK(log.disconnects.size() == 1);
+    NN_CHECK(log.disconnects[0].find(L"encoder init failed") != std::wstring::npos);
+    NN_CHECK(!session.IsConnected());
+    session.Disconnect();
+}
+
+void GarbageControlMessageIsIgnored() {
+    nn::test::FakeHost host;
+    NN_CHECK(host.Start("normal"));
+    nn::client::Session session;
+    CallbackLog log;
+    ConnectRecording(session, host, log);
+
+    nn::proto::GamepadRumble rumble{1, 200, 100, 0};
+    NN_CHECK(host.SendControlMessage(kMsgGamepadRumble, &rumble, sizeof(rumble)));
+    nn::proto::CursorShapeHeader cursor{};
+    cursor.visible = 1;
+    cursor.has_bitmap = 0;
+    cursor.width = 32;
+    cursor.height = 32;
+    cursor.hotspot_x = 1;
+    cursor.hotspot_y = 2;
+    NN_CHECK(host.SendControlMessage(kMsgCursorShape, &cursor, sizeof(cursor)));
+    nn::proto::DisplayColorInfo color{};
+    color.sdr_white_nits = 80;
+    color.max_luminance_nits = 1000;
+    NN_CHECK(host.SendControlMessage(kMsgDisplayColor, &color, sizeof(color)));
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    NN_CHECK(session.IsConnected());
+    NN_CHECK(log.disconnects.empty());
+}
+
+void SplitControlMessageSurvivesPollTimeout() {
+    nn::test::FakeHost host;
+    NN_CHECK(host.Start("normal"));
+    nn::client::Session session;
+    CallbackLog log;
+    ConnectRecording(session, host, log);
+
+    // One message in two halves, further apart than the receive loop's 250 ms poll timeout: the
+    // half that was read first must be kept, not thrown away when recv() reports a timeout.
+    std::vector<uint8_t> message(sizeof(nn::proto::ControlHeader) + sizeof(nn::proto::CursorShapeHeader));
+    auto* header = reinterpret_cast<nn::proto::ControlHeader*>(message.data());
+    header->magic = nn::proto::kMagic;
+    header->msg_type = kMsgCursorShape;
+    header->payload_len = sizeof(nn::proto::CursorShapeHeader);
+    const size_t first = message.size() / 2;
+    NN_CHECK(host.SendControlBytes(message.data(), first));
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    NN_CHECK(host.SendControlBytes(message.data() + first, message.size() - first));
+    // Then a complete message, so a mis-framed stream would be caught by the parser.
+    const nn::proto::GamepadRumble rumble{};
+    NN_CHECK(host.SendControlMessage(kMsgGamepadRumble, &rumble, sizeof(rumble)));
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    NN_CHECK(session.IsConnected());
+    NN_CHECK(log.disconnects.empty());
+}
+
+void HostGoingSilentIsDetected() {
+    // The host process is alive and the TCP socket stays open, but nothing comes back on UDP —
+    // what a power loss or a dropped network looks like from the client.
+    nn::test::FakeHost host;
+    NN_CHECK(host.Start("blackhole"));
+    nn::client::Session session;
+    CallbackLog log;
+    ConnectRecording(session, host, log);
+
+    const auto begin = std::chrono::steady_clock::now();
+    NN_CHECK(WaitFor(log, [&] { return !log.disconnects.empty(); }, 7000));
+    const auto elapsed = std::chrono::steady_clock::now() - begin;
+    NN_CHECK(elapsed >= std::chrono::milliseconds(3000) && elapsed <= std::chrono::milliseconds(7000));
+    NN_CHECK(log.disconnects.size() == 1);
+    NN_CHECK(log.disconnects[0].find(L"无响应") != std::wstring::npos);
+    NN_CHECK(!session.IsConnected());
+    session.Disconnect();
+}
+
+void StatsRecordDecodedFrames() {
+    // Statistics need no connection.
+    nn::client::Session session;
+    for (int i = 0; i < 30; ++i) {
+        session.RecordDecodedFrame(1000, 2.0, 1.0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    const auto snapshot = session.StatsSnapshot();
+    NN_CHECK(snapshot.fps > 0.0);
+    NN_CHECK(snapshot.decode_ms > 0.0 && snapshot.decode_ms <= 5.0);
+    NN_CHECK(snapshot.host_encode_ms > 0.0 && snapshot.host_encode_ms <= 5.0);
+}
+
 void JsonParsesEscapes() {
     const auto v = nn::json::Value::Parse(R"({"k":"a\/b\\c\"d\be\ff\ng\rh\ti\u4e2d\ud83d\ude00"})");
     NN_CHECK(v.has_value());
@@ -646,6 +1035,19 @@ int main(int argc, char** argv) {
     NN_RUN_TEST(DisconnectIsPromptOnceTrafficHasFlowed);
     NN_RUN_TEST(LoopbackHostDetection);
     NN_RUN_TEST(ConnectErrorTextCoversAllValues);
+    NN_RUN_TEST(VideoFrameIsReassembled);
+    NN_RUN_TEST(LostShardTriggersIdrRequest);
+    NN_RUN_TEST(AudioFrameIsDelivered);
+    NN_RUN_TEST(PongUpdatesRtt);
+    NN_RUN_TEST(TcpCloseInvokesDisconnected);
+    NN_RUN_TEST(MalformedUdpIsIgnored);
+    NN_RUN_TEST(OversizedControlPayloadDisconnects);
+    NN_RUN_TEST(BadMagicControlHeaderDisconnects);
+    NN_RUN_TEST(ServerErrorDisconnectsWithHostText);
+    NN_RUN_TEST(GarbageControlMessageIsIgnored);
+    NN_RUN_TEST(SplitControlMessageSurvivesPollTimeout);
+    NN_RUN_TEST(HostGoingSilentIsDetected);
+    NN_RUN_TEST(StatsRecordDecodedFrames);
     NN_RUN_TEST(VersionLineIsVersioned);
     NN_RUN_TEST(ParseCommandLineAcceptsAllFlags);
     NN_RUN_TEST(ParseCommandLineRejectsBadFlags);

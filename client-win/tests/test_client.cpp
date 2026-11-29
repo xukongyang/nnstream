@@ -7,8 +7,10 @@
 #include "session.hpp"
 #include "settings.hpp"
 #include "version.hpp"
+#include "video_decoder.hpp"
 
 #include <windows.h>
+#include <d3d11.h>
 
 #include <chrono>
 #include <cstdio>
@@ -993,6 +995,43 @@ void StatsRecordDecodedFrames() {
     NN_CHECK(snapshot.host_encode_ms > 0.0 && snapshot.host_encode_ms <= 5.0);
 }
 
+void DecoderRejectsGarbageWithoutCrashing() {
+    // A hardware device when there is one, so the hardware decode path is what gets exercised.
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                      nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr);
+    nn::client::VideoDecoder dec;
+    std::string err;
+    bool ok = dec.Initialize(device.Get(), err);
+    if (!ok && device) ok = dec.Initialize(nullptr, err);
+    NN_CHECK_MSG(ok, err.c_str());
+    if (device) {
+        // With a hardware device on this machine the decoder must actually use it.
+        NN_CHECK_MSG(dec.is_hardware(), "hardware device given but software decoder selected");
+    }
+
+    // 100 frames of random bytes: never a crash, never a frame, and the decoder stays usable
+    // afterwards (it must not be left wedged after being fed nonsense).
+    std::mt19937 rng(7);
+    std::vector<uint8_t> junk(70000);
+    for (int i = 0; i < 100; ++i) {
+        for (auto& b : junk) b = static_cast<uint8_t>(rng() & 0xFF);
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
+        UINT w = 0, h = 0;
+        double ms = 0;
+        std::string e;
+        const auto st = dec.Submit(junk.data(), junk.size(), (i % 10) == 0, tex, w, h, ms, e);
+        NN_CHECK(st == nn::client::DecodeStatus::kError || st == nn::client::DecodeStatus::kNeedMoreInput);
+    }
+    // Empty input is rejected without touching the decoder.
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
+    UINT w = 0, h = 0;
+    double ms = 0;
+    std::string e;
+    NN_CHECK(dec.Submit(nullptr, 0, true, tex, w, h, ms, e) == nn::client::DecodeStatus::kError);
+    NN_CHECK(tex == nullptr);
+}
+
 void JsonParsesEscapes() {
     const auto v = nn::json::Value::Parse(R"({"k":"a\/b\\c\"d\be\ff\ng\rh\ti\u4e2d\ud83d\ude00"})");
     NN_CHECK(v.has_value());
@@ -1048,6 +1087,7 @@ int main(int argc, char** argv) {
     NN_RUN_TEST(SplitControlMessageSurvivesPollTimeout);
     NN_RUN_TEST(HostGoingSilentIsDetected);
     NN_RUN_TEST(StatsRecordDecodedFrames);
+    NN_RUN_TEST(DecoderRejectsGarbageWithoutCrashing);
     NN_RUN_TEST(VersionLineIsVersioned);
     NN_RUN_TEST(ParseCommandLineAcceptsAllFlags);
     NN_RUN_TEST(ParseCommandLineRejectsBadFlags);

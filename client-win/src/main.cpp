@@ -22,6 +22,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         case nn::client::LaunchOptions::Mode::kVersion:
             return nn::client::RunVersion();
         case nn::client::LaunchOptions::Mode::kHeadless:
+            return nn::client::RunHeadless(opt);
         case nn::client::LaunchOptions::Mode::kDirect:
         case nn::client::LaunchOptions::Mode::kGui:
             return 0; // Wired up by the tasks that implement each mode.

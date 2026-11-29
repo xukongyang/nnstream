@@ -31,4 +31,9 @@ LaunchOptions ParseCommandLine(int argc, wchar_t** argv);
 // Prints VersionLine() to stdout and returns 0.
 int RunVersion();
 
+// Self-test without any window: connects to the host, decodes the stream for opt.seconds and
+// prints a report to stdout. Sends no input of any kind. Exit codes: 0 pass, 1 fail, 2 could not
+// connect, 3 bad arguments or no usable decoder.
+int RunHeadless(const LaunchOptions& opt);
+
 } // namespace nn::client

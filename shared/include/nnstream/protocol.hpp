@@ -19,6 +19,14 @@ enum class CodecType : uint8_t {
     Hevc10BitHdr = 2,
 };
 
+// ClientHello::capabilities bits. Unknown bits must be ignored by the peer, so adding a bit is
+// always backward compatible: an old peer sees 0/unknown and keeps the legacy behaviour.
+enum ClientCapabilities : uint32_t {
+    // Client can receive video/audio and send input over the TCP control connection
+    // (ControlMsgType::MediaPacket) instead of the UDP media port.
+    kClientCapTcpMedia = 1u << 0,
+};
+
 enum class ControlMsgType : uint16_t {
     ClientHello = 1,
     ServerHello = 2,
@@ -30,6 +38,11 @@ enum class ControlMsgType : uint16_t {
     GamepadRumble = 8,
     ServerError = 9,
     DisplayColorInfo = 10,
+    // Payload is a whole legacy UDP media packet (UdpHeader + body). Used when the peers agree
+    // on TCP media (ClientHello/ServerHello capabilities): everything that would have been one
+    // UDP datagram travels as one control message instead, so no media-specific framing is
+    // needed on the TCP stream. Peers that predate this just ignore the unknown type.
+    MediaPacket = 11,
 };
 
 enum class UdpPacketType : uint8_t {
@@ -134,6 +147,12 @@ struct
     uint8_t has_vigem_driver = 0;
     uint16_t reserved = 0;
     char gpu_name[64]{};
+};
+
+// ServerHello::capabilities bits (echoed per request).
+enum ServerCapabilities : uint32_t {
+    // Host can send/receive media over the TCP control connection when the client asked for it.
+    kServerCapTcpMedia = 1u << 0,
 };
 
 struct

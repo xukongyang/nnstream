@@ -71,15 +71,21 @@ Stream a Windows host to another Windows 10/11 PC from a native, dependency-free
 `nnStream`'s streaming protocol is **not encrypted**. When connecting over the public internet, always go through an encrypted tunnel such as **Tailscale** or **WireGuard**; exposing the ports directly leaks everything on screen and every keystroke you send.
 
 ### Reaching a host through an SSH tunnel (TCP media mode)
-SSH port forwarding only carries TCP, while nnStream puts video, audio and input on a UDP port by default — so forwarding `48990` alone shows no picture. Tick **TCP media** in the main window (or pass `--tcp-media`) and everything travels over the TCP control connection itself, so a single forwarded port is enough:
+SSH port forwarding only carries TCP, while nnStream puts video, audio and input on a UDP port by default — so forwarding `48990` alone shows no picture. Tick **TCP media** in the main window (on by default, or pass `--tcp-media`) and everything travels over the TCP control connection itself, so a single forwarded port is enough:
 
 ```bash
-ssh -N -L 48990:127.0.0.1:48990 user@home-host
+ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -N -L 48990:127.0.0.1:48990 user@home-host
 ```
-Then connect the client to `127.0.0.1`. This also gives you SSH's encryption for free. The trade-off is TCP retransmission jitter: fine for work, less so for fast motion — keep the bitrate around 10–20 Mbps.
+Then connect the client to `127.0.0.1`. This also gives you SSH's encryption for free. The trade-off is TCP retransmission jitter: fine for work, less so for fast motion — keep the bitrate around 10–20 Mbps. The client adapts on its own: the bitrate steps down when frames are dropped and climbs back when the link is clean (never past your setting), and a dropped connection is retried automatically up to 3 times.
 
+- `ServerAliveInterval` keeps the SSH session alive so NAT/firewall idle timeouts cannot cut it; keep it for long sessions.
+- Over TCP media, `127.0.0.1` addresses the host on the far side of the tunnel, so keyboard/mouse forwarding stays on (in UDP mode a loopback address still disables forwarding to keep the self-loop test safe).
+- FEC parity shards are disabled automatically in this mode (TCP retransmits anyway; FEC would just burn ~10% of the bandwidth), so the FEC selector has no effect.
 - Both the host and the client must run a version that supports the mode; with an old host the client reports "host does not support TCP media" instead of connecting.
 - The mode is negotiated at connect time and changes nothing when the box is unticked.
+
+### Host firewall recommendation
+For tunnel use, the host listens on all interfaces (`0.0.0.0:48990/48991`) while clients only reach it through `sshd`. Restrict `48990/48991` to `127.0.0.1` (or your home subnet) in the host firewall so no other LAN device can reach the unencrypted streaming protocol directly, and prefer key authentication for `sshd`.
 
 ### Known limitations
 - While fullscreen, `Win` and `Alt+Tab` act on your local PC (taking them to the host is planned).

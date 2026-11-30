@@ -25,6 +25,10 @@ constexpr USHORT kAnyButtonEvent =
     RI_MOUSE_MIDDLE_BUTTON_DOWN | RI_MOUSE_MIDDLE_BUTTON_UP | RI_MOUSE_BUTTON_4_DOWN | RI_MOUSE_BUTTON_4_UP | RI_MOUSE_BUTTON_5_DOWN | RI_MOUSE_BUTTON_5_UP |
     RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL;
 
+constexpr USHORT kAnyButtonDown =
+    RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_MIDDLE_BUTTON_DOWN |
+    RI_MOUSE_BUTTON_4_DOWN | RI_MOUSE_BUTTON_5_DOWN;
+
 } // namespace
 
 std::optional<NormalizedPoint> MapToRemote(POINT client_pt, RECT picture) {
@@ -200,8 +204,18 @@ int InputSource::HandleRawInput(LPARAM lparam, const InputContext& ctx, HeldKeys
     POINT cursor{};
     GetCursorPos(&cursor);
     const bool in_client = ctx.hwnd && ScreenToClient(ctx.hwnd, &cursor);
-    const bool over_picture = in_client && MapToRemote(cursor, ctx.picture).has_value();
+    const auto over_picture = in_client ? MapToRemote(cursor, ctx.picture) : std::nullopt;
     if (!over_picture) return forwarded;
+
+    // A button or wheel event lands at the host cursor's current position. Movement packets are
+    // best-effort and a stationary mouse emits none, so that position can lag where the cursor
+    // actually stopped (packets lost on the way) and the click lands high by exactly that lag.
+    // Re-send the exact event position first: adjacent packets on the same channel arrive
+    // together, so the host cursor is already there when the button hits.
+    if (ctx.forward && ctx.session &&
+        (flags & (kAnyButtonDown | RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL))) {
+        ctx.session->SendMouseAbs(over_picture->x, over_picture->y);
+    }
 
     if (flags & RI_MOUSE_LEFT_BUTTON_DOWN) {
         held.ButtonDown(proto::kMouseLeft);

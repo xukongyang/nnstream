@@ -192,8 +192,16 @@ int InputSource::HandleRawInput(LPARAM lparam, const InputContext& ctx, HeldKeys
     }
 
     // Mouse. Buttons and wheel are explicit events; any datagram without them is movement.
+    // Buttons/wheel only fire when the cursor is over the picture: clicks on the title bar,
+    // borders or letterbox belong to the local window UI (e.g. the title-bar context menu)
+    // and must not reach the host. Movement keeps its own picture check below.
     const RAWMOUSE& mouse = raw->data.mouse;
     const USHORT flags = mouse.usButtonFlags;
+    POINT cursor{};
+    GetCursorPos(&cursor);
+    const bool in_client = ctx.hwnd && ScreenToClient(ctx.hwnd, &cursor);
+    const bool over_picture = in_client && MapToRemote(cursor, ctx.picture).has_value();
+    if (!over_picture) return forwarded;
 
     if (flags & RI_MOUSE_LEFT_BUTTON_DOWN) {
         held.ButtonDown(proto::kMouseLeft);
@@ -245,10 +253,9 @@ int InputSource::HandleRawInput(LPARAM lparam, const InputContext& ctx, HeldKeys
     if ((flags & kAnyButtonEvent) == 0 && ctx.hwnd) {
         // Movement: the cursor's client position, mapped onto the picture, or nothing when the
         // cursor sits on a letterbox bar.
-        POINT cursor{};
-        GetCursorPos(&cursor);
-        if (ScreenToClient(ctx.hwnd, &cursor)) {
-            const auto point = MapToRemote(cursor, ctx.picture);
+        POINT pt = cursor;
+        if (ScreenToClient(ctx.hwnd, &pt)) {
+            const auto point = MapToRemote(pt, ctx.picture);
             if (point && ctx.forward) {
                 ctx.session->SendMouseAbs(point->x, point->y);
                 ++forwarded;

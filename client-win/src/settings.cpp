@@ -67,7 +67,8 @@ Settings LoadSettings(const std::filesystem::path& path) {
     const auto value = nn::json::Value::Parse(text);
     if (!value) return settings;
 
-    settings.host = value->GetString("host", "");
+    settings.host = value->GetString("host", "192.168.1.198");
+    if (settings.host.empty()) settings.host = "192.168.1.198";
     settings.recent_hosts = value->GetStringArray("recent_hosts");
     if (settings.recent_hosts.size() > kMaxRecentHosts) settings.recent_hosts.resize(kMaxRecentHosts);
     settings.display_mode = value->GetString("display_mode", "physical") == "virtual"

@@ -13,7 +13,7 @@ namespace nn::client {
 enum class DisplayMode { kPhysicalPrimary, kVirtualDisplay };
 
 struct Settings {
-    std::string host;                          // last connected host address
+    std::string host = "192.168.1.198";        // last connected host address; pre-filled default
     std::vector<std::string> recent_hosts;     // most recent first, deduplicated, at most kMaxRecentHosts
     DisplayMode display_mode = DisplayMode::kPhysicalPrimary;
     uint16_t width = 1920, height = 1080;      // only used with DisplayMode::kVirtualDisplay

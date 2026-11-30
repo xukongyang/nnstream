@@ -15,6 +15,7 @@ struct LaunchOptions {
     std::string host;                       // --host <addr> (headless) or --connect <addr>
     int seconds = 5;                        // --seconds N (headless run length)
     bool no_input = false;                  // --no-input
+    bool use_tcp_media = false;             // --tcp-media: media inside the TCP control connection (SSH tunnels etc.)
     bool use_virtual_display = false;       // --vdd
     bool audio_enabled = true;              // --no-audio
     bool keep_active = false;               // --keep-active (headless: poke the remote desktop so it keeps sending frames)

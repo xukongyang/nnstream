@@ -160,6 +160,7 @@ int RunHeadless(const LaunchOptions& opt) {
     cfg.bitrate_kbps = opt.bitrate_kbps;
     cfg.use_virtual_display = opt.use_virtual_display;
     cfg.audio_enabled = opt.audio_enabled;
+    cfg.use_tcp_media = opt.use_tcp_media;
 
     HeadlessCounters counters;
     FrameQueue queue;
@@ -194,8 +195,8 @@ int RunHeadless(const LaunchOptions& opt) {
     const ServerInfo& server = session.server_info();
     std::printf("host=%s connect_ms=%lld decoder=%s\n", opt.host.c_str(), static_cast<long long>(connect_ms),
                 decoder.is_hardware() ? "hardware" : "software");
-    std::printf("server: gpu=%s vdd_driver=%d vigem_driver=%d\n", server.gpu_name.c_str(),
-                server.has_virtual_display_driver ? 1 : 0, server.has_vigem_driver ? 1 : 0);
+    std::printf("server: gpu=%s vdd_driver=%d vigem_driver=%d tcp_media=%d\n", server.gpu_name.c_str(),
+                server.has_virtual_display_driver ? 1 : 0, server.has_vigem_driver ? 1 : 0, server.tcp_media ? 1 : 0);
 
     UINT width = 0;
     UINT height = 0;

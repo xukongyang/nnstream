@@ -56,6 +56,8 @@ LaunchOptions ParseCommandLine(int argc, wchar_t** argv) {
             opt.mode = LaunchOptions::Mode::kHeadless;
         } else if (key == L"--no-input") {
             opt.no_input = true;
+        } else if (key == L"--tcp-media") {
+            opt.use_tcp_media = true;
         } else if (key == L"--vdd") {
             opt.use_virtual_display = true;
         } else if (key == L"--no-audio") {

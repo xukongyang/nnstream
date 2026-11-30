@@ -640,6 +640,7 @@ int RunDirect(HINSTANCE inst, const LaunchOptions& opt) {
     cfg.bitrate_kbps = opt.bitrate_kbps;
     cfg.use_virtual_display = opt.use_virtual_display;
     cfg.audio_enabled = opt.audio_enabled;
+    cfg.use_tcp_media = opt.use_tcp_media;
     std::wstring message;
     SessionCallbacks callbacks = window.MakeCallbacks();
     callbacks.on_disconnected = [&window](std::wstring reason) { window.OnConnectionLost(std::move(reason)); };

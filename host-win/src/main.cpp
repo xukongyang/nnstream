@@ -231,13 +231,23 @@ public:
             std::string err;
             nn::win::CapturedFrame frame{};
             bool reinit = false;
+            bool initialized = false;
             while (!warmup_stop_.load()) {
-                if (!streaming_.load()) {
+                if (streaming_.load()) {
+                    initialized = false; // the stream owns and re-creates the capture
+                } else {
                     std::lock_guard<std::mutex> lock(capture_mutex_);
-                    if (!streaming_.load() &&
-                        capture_.Initialize(display_mgr_.ActivePrimaryDeviceName(), /*prefer_hdr=*/false, err)) {
-                        reinit = false;
-                        capture_.AcquireFrame(1500, frame, reinit); // builds/refreshes the cache
+                    if (!streaming_.load()) {
+                        if (!initialized) {
+                            initialized =
+                                capture_.Initialize(display_mgr_.ActivePrimaryDeviceName(),
+                                                    /*prefer_hdr=*/false, err);
+                        }
+                        if (initialized) {
+                            reinit = false;
+                            capture_.AcquireFrame(1500, frame, reinit);
+                            if (reinit) initialized = false;
+                        }
                     }
                 }
                 for (int i = 0; i < 30 && !warmup_stop_.load(); ++i) Sleep(100);

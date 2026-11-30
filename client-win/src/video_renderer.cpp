@@ -414,6 +414,11 @@ bool VideoRenderer::PresentFrame(ID3D11Texture2D* nv12, UINT src_w, UINT src_h, 
         out_error = "交换链呈现失败 " + HresultText(hr);
         return false;
     }
+    // FLIP rotation: the buffer we just drew became the front buffer. Re-acquire the new back
+    // buffer now, or the next frame would write into what is on screen and the alternating
+    // never-written buffer would flash black every other frame.
+    impl.ReleaseBackbufferViews();
+    if (!impl.CreateBackbufferViews(out_error)) return false;
     return true;
 }
 
@@ -423,7 +428,11 @@ void VideoRenderer::Present(std::string& out_error) {
     std::lock_guard<std::mutex> lock(impl.render_mutex);
     if (!impl.ApplyPendingResize(out_error)) return;
     impl.DrawOverlay();
-    impl.swapchain->Present(1, 0);
+    HRESULT hr = impl.swapchain->Present(1, 0);
+    if (SUCCEEDED(hr) && hr != DXGI_STATUS_OCCLUDED) {
+        impl.ReleaseBackbufferViews();
+        impl.CreateBackbufferViews(out_error);
+    }
 }
 
 RECT VideoRenderer::PictureRect() const {

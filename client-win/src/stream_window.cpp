@@ -517,7 +517,14 @@ void StreamWindow::OnConnectionLost(std::wstring reason) {
 }
 
 void StreamWindow::Show() {
-    if (impl_) ShowWindow(impl_->hwnd, SW_SHOW);
+    if (impl_) {
+        ShowWindow(impl_->hwnd, SW_SHOW);
+        // Take focus immediately: keyboard forwarding requires the stream window to be the
+        // foreground window, and the user expects to type (e.g. a lock-screen password on the
+        // host) the moment the picture shows up.
+        SetForegroundWindow(impl_->hwnd);
+        SetFocus(impl_->hwnd);
+    }
 }
 
 void StreamWindow::SetNotice(std::wstring text) {

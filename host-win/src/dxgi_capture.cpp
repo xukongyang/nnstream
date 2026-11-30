@@ -465,6 +465,17 @@ bool DxgiCapture::AcquireFrame(uint32_t timeout_ms, CapturedFrame& out_frame, bo
         if (!cursor_state_synced_) {
             ExtractCursor(info, out_frame.cursor);
         }
+        // A still desktop returns no frame at all. Hand back the cached last image (identical
+        // pixels, frame_updated=false) so a pending force-IDR — a fresh stream's first frame, or
+        // a recovery request — can be encoded immediately instead of waiting for a change.
+        if (gpu_copy_tex_) {
+            out_frame.texture = gpu_copy_tex_;
+            out_frame.width = width_;
+            out_frame.height = height_;
+            out_frame.is_hdr = (format_ == DXGI_FORMAT_R16G16B16A16_FLOAT || format_ == DXGI_FORMAT_R10G10B10A2_UNORM);
+            out_frame.frame_updated = false;
+            out_frame.capture_ts_us = NowMicros();
+        }
         return true;
     }
     if (hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_INVALID_CALL) {
@@ -486,6 +497,15 @@ bool DxgiCapture::AcquireFrame(uint32_t timeout_ms, CapturedFrame& out_frame, bo
         height_ = desc.Height;
         format_ = desc.Format;
 
+        // A display-mode change invalidates the cached copy: recreate it at the new size.
+        if (gpu_copy_tex_) {
+            D3D11_TEXTURE2D_DESC cached{};
+            gpu_copy_tex_->GetDesc(&cached);
+            if (cached.Width != desc.Width || cached.Height != desc.Height ||
+                cached.Format != desc.Format) {
+                gpu_copy_tex_ = nullptr;
+            }
+        }
         if (!gpu_copy_tex_) {
             D3D11_TEXTURE2D_DESC copy_desc = desc;
             copy_desc.Usage = D3D11_USAGE_DEFAULT;

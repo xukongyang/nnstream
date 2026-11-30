@@ -43,14 +43,6 @@ std::optional<NormalizedPoint> MapToRemote(POINT client_pt, RECT picture) {
     return point;
 }
 
-bool IsOverlayHotkey(bool ctrl, bool alt, uint16_t vk) {
-    return ctrl && alt && vk == VK_HOME;
-}
-
-bool IsFullscreenHotkey(bool ctrl, bool alt, uint16_t vk) {
-    return ctrl && alt && vk == VK_RETURN;
-}
-
 void HeldKeys::KeyDown(uint16_t scancode, uint16_t vk_code, bool extended) {
     const uint64_t id = KeyId(scancode, vk_code, extended);
     if (std::any_of(keys_.begin(), keys_.end(), [id](const HeldKey& k) { return KeyId(k.packet.scancode, k.packet.vk_code, k.packet.extended) == id; })) {
@@ -166,23 +158,6 @@ int InputSource::HandleRawInput(LPARAM lparam, const InputContext& ctx, HeldKeys
         if (key.MakeCode == 0xFF) return 0; // Pause key's fake pre-event, not a real keystroke
         const bool pressed = (key.Flags & RI_KEY_BREAK) == 0;
         const bool extended = (key.Flags & RI_KEY_E0) != 0;
-        // Local shortcuts swallow the whole press (the later releases of the modifiers still go
-        // through the normal path, so the host never keeps a stuck Ctrl/Alt).
-        if (pressed && ctx.hotkey_handler) {
-            // GetAsyncKeyState, not GetKeyState: the INPUTSINK window receives no legacy
-            // keyboard messages when unfocused, so the thread key-state table would be stale
-            // exactly when the hotkeys are needed most.
-            const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-            const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-            if (IsOverlayHotkey(ctrl, alt, key.VKey)) {
-                if (ctx.hotkey_handler(kHotkeyOverlay)) return forwarded;
-            } else if (IsFullscreenHotkey(ctrl, alt, key.VKey)) {
-                if (ctx.hotkey_handler(kHotkeyFullscreen)) return forwarded;
-            } else if (key.VKey == VK_ESCAPE) {
-                // Consumed only while the overlay is up; otherwise Esc belongs to the host.
-                if (ctx.hotkey_handler(kHotkeyOverlayClose)) return forwarded;
-            }
-        }
         if (pressed) {
             held.KeyDown(key.MakeCode, key.VKey, extended);
         } else {

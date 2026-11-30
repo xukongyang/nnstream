@@ -1437,17 +1437,6 @@ void HeldKeysForgetsReleasedKey() {
     NN_CHECK(held.TakeReleasedKeyEvents(1).empty());
 }
 
-void HotkeysNeedCtrlAndAlt() {
-    NN_CHECK(nn::client::IsOverlayHotkey(true, true, VK_HOME));
-    NN_CHECK(!nn::client::IsOverlayHotkey(false, true, VK_HOME));
-    NN_CHECK(!nn::client::IsOverlayHotkey(true, false, VK_HOME));
-    NN_CHECK(!nn::client::IsOverlayHotkey(true, true, VK_END));
-    NN_CHECK(nn::client::IsFullscreenHotkey(true, true, VK_RETURN));
-    NN_CHECK(!nn::client::IsFullscreenHotkey(true, false, VK_RETURN));
-    NN_CHECK(!nn::client::IsFullscreenHotkey(false, true, VK_RETURN));
-    NN_CHECK(!nn::client::IsFullscreenHotkey(true, true, VK_HOME));
-}
-
 // Renders a solid-grey NV12 frame through the real pipeline (a shown window, real swap chain),
 // then reads the back buffer's centre pixel back. This is the end-to-end guard against
 // "the window shows black" regressions — the swap-chain model bugs (FLIP rotation, BitBlt
@@ -1567,7 +1556,6 @@ int main(int argc, char** argv) {
     NN_RUN_TEST(MapToRemoteRejectsLetterbox);
     NN_RUN_TEST(HeldKeysReleasesEverythingOnce);
     NN_RUN_TEST(HeldKeysForgetsReleasedKey);
-    NN_RUN_TEST(HotkeysNeedCtrlAndAlt);
     NN_RUN_TEST(VideoFrameIsReassembled);
     NN_RUN_TEST(LostShardTriggersIdrRequest);
     NN_RUN_TEST(AudioFrameIsDelivered);

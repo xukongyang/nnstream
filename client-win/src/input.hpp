@@ -6,7 +6,6 @@
 #include <windows.h>
 
 #include <cstdint>
-#include <functional>
 #include <optional>
 #include <vector>
 
@@ -16,16 +15,9 @@ struct NormalizedPoint {
     uint16_t x, y;
 };
 
-// Local shortcuts, recognised before anything is forwarded to the host.
-constexpr int kHotkeyOverlay = 1;          // Ctrl+Alt+Home pressed
-constexpr int kHotkeyFullscreen = 2;       // Ctrl+Alt+Enter pressed
-constexpr int kHotkeyOverlayClose = 3;     // Esc while the overlay is up
-
 std::optional<NormalizedPoint> MapToRemote(POINT client_pt, RECT picture);
-bool IsOverlayHotkey(bool ctrl, bool alt, uint16_t vk);    // Ctrl+Alt+Home
-bool IsFullscreenHotkey(bool ctrl, bool alt, uint16_t vk); // Ctrl+Alt+Enter
 
-// Remembers what is currently held down so that focus loss or the overlay can release it on the
+// Remembers what is currently held down so that focus loss can release it on the
 // host: a stuck key there is far worse than a lost keystroke here.
 class HeldKeys {
 public:
@@ -51,11 +43,6 @@ struct InputContext {
     HWND hwnd = nullptr;          // the stream window, for screen→client coordinate conversion
     RECT picture{};               // client-area pixels
     bool forward = false;
-    // Local actions that may swallow the keystroke: the overlay toggle, the fullscreen toggle
-    // and closing the overlay (only when it is open — Esc otherwise belongs to the host).
-    // Returning true means the event was consumed locally. Always installed; independent of
-    // `forward`.
-    std::function<bool(int)> hotkey_handler;
 };
 
 // Raw Input capture for the stream window. Register once; feed every WM_INPUT to

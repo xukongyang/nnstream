@@ -90,11 +90,6 @@ private:
 
 // Defined outside the anonymous namespace so it is the same entity the header declares.
 struct StreamWindow::Impl {
-    // Overlay button ids, in panel order.
-    static constexpr int kBtnResume = 1;
-    static constexpr int kBtnToggleFullscreen = 2;
-    static constexpr int kBtnDisconnect = 3;
-    static constexpr int kBtnToggleStats = 4;
     static constexpr UINT kStatsTimerId = 1;
 
     HWND hwnd = nullptr;
@@ -111,7 +106,6 @@ struct StreamWindow::Impl {
     InputSource input;
     HeldKeys held;
     bool forwarding = false;   // keyboard/mouse go to the host
-    bool overlay_visible = false;
     bool show_stats = false;
     bool fullscreen = false;
     bool got_first_frame = false;
@@ -123,18 +117,12 @@ struct StreamWindow::Impl {
 
     void ApplyOverlay() {
         OverlayState state;
-        state.visible = overlay_visible;
+        state.visible = false;
         state.show_stats = show_stats;
-        if (overlay_visible) {
-            state.buttons = {{kBtnResume, L"继续串流", {}},
-                             {kBtnToggleFullscreen, fullscreen ? L"切换全屏" : L"退出全屏", {}},
-                             {kBtnDisconnect, L"断开连接", {}},
-                             {kBtnToggleStats, L"显示统计", {}}};
-        }
-        // What the user sees instead of a bare black frame. The first-pixel wait explains
-        // itself and names the way out (the overlay), because a hung-looking fullscreen window
-        // with no escape hatch is how trust in the whole app dies.
-        if (!got_first_frame) state.hint = L"正在等待主机画面…　按 Ctrl+Alt+Home 打开菜单";
+        // What the user sees instead of a bare black frame: the first-pixel wait explains
+        // itself, because a hung-looking window with no feedback is how trust in the whole
+        // app dies.
+        if (!got_first_frame) state.hint = L"正在等待主机画面…";
         else if (!forwarding && options.enable_input) state.hint = L"点击此处继续控制远端";
         state.stats_text = notice.empty() ? StatsText() : notice + L"\n" + StatsText();
         overlay = state;
@@ -214,13 +202,7 @@ struct StreamWindow::Impl {
         }
     }
 
-    // ---- Overlay and fullscreen ----
-
-    void ToggleOverlay() {
-        overlay_visible = !overlay_visible;
-        if (overlay_visible) ReleaseAllToHost(); // nothing stays held while the overlay eats input
-        ApplyOverlay();
-    }
+    // ---- Fullscreen ----
 
     void SetFullscreen(bool full) {
         if (fullscreen == full) return;
@@ -273,57 +255,8 @@ struct StreamWindow::Impl {
         ctx.session = session;
         ctx.hwnd = hwnd;
         ctx.picture = renderer.PictureRect();
-        ctx.forward = options.enable_input && forwarding && !overlay_visible && GetForegroundWindow() == hwnd;
-        ctx.hotkey_handler = [this](int hotkey) {
-            switch (hotkey) {
-                case kHotkeyOverlay:
-                    ToggleOverlay();
-                    return true;
-                case kHotkeyFullscreen:
-                    SetFullscreen(!fullscreen);
-                    return true;
-                case kHotkeyOverlayClose:
-                    if (!overlay_visible) return false; // Esc belongs to the host
-                    ToggleOverlay();
-                    return true;
-                default:
-                    return false;
-            }
-        };
+        ctx.forward = options.enable_input && forwarding && GetForegroundWindow() == hwnd;
         return ctx;
-    }
-
-
-
-    void HandleOverlayClick(LPARAM lparam) {
-        // GET_X/Y_LPARAM live in windowsx.h; the two-line conversion is the same thing.
-        const POINT pt{static_cast<LONG>(static_cast<short>(LOWORD(lparam))),
-                       static_cast<LONG>(static_cast<short>(HIWORD(lparam)))};
-        for (const OverlayButton& button : overlay.buttons) {
-            const RECT area = button.rect;
-            if (PtInRect(&area, pt)) {
-                switch (button.id) {
-                    case kBtnResume:
-                        ToggleOverlay();
-                        break;
-                    case kBtnToggleFullscreen:
-                        SetFullscreen(!fullscreen);
-                        break;
-                    case kBtnDisconnect:
-                        if (MessageBoxW(hwnd, L"断开与主机的连接？", L"nnStream", MB_YESNO | MB_ICONQUESTION) == IDYES) {
-                            DestroyWindow(hwnd);
-                        }
-                        break;
-                    case kBtnToggleStats:
-                        show_stats = !show_stats;
-                        ApplyOverlay();
-                        break;
-                    default:
-                        break;
-                }
-                return;
-            }
-        }
     }
 
     void CenterWindow() {
@@ -359,7 +292,6 @@ struct StreamWindow::Impl {
             case WM_SIZE:
                 if (impl && wparam != SIZE_MINIMIZED) {
                     impl->renderer.SetBackbufferSize(LOWORD(lparam), HIWORD(lparam));
-                    if (impl->overlay_visible) impl->ApplyOverlay(); // keep the panel centred
                 }
                 return 0;
             case WM_TIMER:
@@ -404,10 +336,6 @@ struct StreamWindow::Impl {
                 break;
             case WM_LBUTTONDOWN:
                 if (!impl) break;
-                if (impl->overlay_visible) {
-                    impl->HandleOverlayClick(lparam);
-                    return 0;
-                }
                 if (!impl->forwarding && impl->options.enable_input) {
                     // The click that re-focuses us is spent locally, not forwarded.
                     AppendLog("click resumes forwarding");

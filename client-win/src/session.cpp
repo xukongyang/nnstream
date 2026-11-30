@@ -365,6 +365,21 @@ void Session::TcpRecvLoop() {
             proto::ControlHeader header{};
             std::memcpy(&header, rx.data(), sizeof(header));
             if (header.magic != proto::kMagic || header.payload_len > kMaxControlPayloadBytes) {
+                // Dump what actually arrived: the magic/payload values point straight at the
+                // culprit (mis-framed host write, interleaved foreign stream, or corruption).
+                char hexbuf[160];
+                std::snprintf(hexbuf, sizeof(hexbuf),
+                              "bad control frame: magic=0x%08X type=%u payload_len=%u rx_bytes=%zu head=",
+                              static_cast<unsigned>(header.magic), static_cast<unsigned>(header.msg_type),
+                              static_cast<unsigned>(header.payload_len), rx.size());
+                std::string dump = hexbuf;
+                const size_t dump_n = std::min<size_t>(rx.size(), 16);
+                for (size_t i = 0; i < dump_n; ++i) {
+                    char b[8];
+                    std::snprintf(b, sizeof(b), "%02X ", rx[i]);
+                    dump += b;
+                }
+                AppendLog(dump);
                 // Something that is not an nnStream host, or a host that is misbehaving.
                 OnConnectionLost(L"主机发来了无法识别的控制消息");
                 return;

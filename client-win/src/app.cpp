@@ -1,5 +1,6 @@
 #include "app.hpp"
 #include "app_window.hpp"
+#include "log.hpp"
 #include "parse_util.hpp"
 #include "session.hpp"
 #include "settings.hpp"
@@ -134,9 +135,17 @@ int RunVersion() {
 }
 
 int RunHeadless(const LaunchOptions& opt) {
+    // A GUI-subsystem process has no console of its own, so printf alone can vanish depending
+    // on how the process was launched. Every report line therefore also lands in the client
+    // log, which automated runs can read regardless of stdout.
+    const auto report = [](const std::string& line) {
+        std::printf("%s\n", line.c_str());
+        AppendLog("headless: " + line);
+    };
+
     const std::string problem = ValidateOptions(opt);
     if (!problem.empty()) {
-        std::printf("ERROR: %s\n", problem.c_str());
+        report("ERROR: " + problem);
         return 3;
     }
 
@@ -148,7 +157,7 @@ int RunHeadless(const LaunchOptions& opt) {
     VideoDecoder decoder;
     std::string decoder_error;
     if (!decoder.Initialize(device.Get(), decoder_error)) {
-        std::printf("ERROR: %s\n", decoder_error.c_str());
+        report("ERROR: " + decoder_error);
         return 3;
     }
 
@@ -188,15 +197,16 @@ int RunHeadless(const LaunchOptions& opt) {
         session.Connect(opt.host, opt.control_port, proto::kDefaultMediaPort, cfg, callbacks, message);
     const auto connect_ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - connect_begin).count();
     if (connect_error != ConnectError::kNone) {
-        std::printf("ERROR: %s\n", Utf8(message).c_str());
+        report("ERROR: " + Utf8(message));
         return 2;
     }
 
     const ServerInfo& server = session.server_info();
-    std::printf("host=%s connect_ms=%lld decoder=%s\n", opt.host.c_str(), static_cast<long long>(connect_ms),
-                decoder.is_hardware() ? "hardware" : "software");
-    std::printf("server: gpu=%s vdd_driver=%d vigem_driver=%d tcp_media=%d\n", server.gpu_name.c_str(),
-                server.has_virtual_display_driver ? 1 : 0, server.has_vigem_driver ? 1 : 0, server.tcp_media ? 1 : 0);
+    report("host=" + opt.host + " connect_ms=" + std::to_string(connect_ms) + " decoder=" +
+           (decoder.is_hardware() ? "hardware" : "software"));
+    report("server: gpu=" + server.gpu_name + " vdd_driver=" + std::to_string(server.has_virtual_display_driver ? 1 : 0) +
+           " vigem_driver=" + std::to_string(server.has_vigem_driver ? 1 : 0) +
+           " tcp_media=" + std::to_string(server.tcp_media ? 1 : 0));
 
     UINT width = 0;
     UINT height = 0;
@@ -260,21 +270,37 @@ int RunHeadless(const LaunchOptions& opt) {
 
     const uint64_t decoded = counters.decoded.load();
     const double avg_decode_ms = decoded > 0 ? static_cast<double>(counters.decode_ms_sum_micros.load()) / 1000.0 / static_cast<double>(decoded) : 0.0;
-    std::printf("video: received=%llu decoded=%llu decode_errors=%llu width=%u height=%u avg_decode_ms=%.1f\n",
-                static_cast<unsigned long long>(counters.received.load()), static_cast<unsigned long long>(decoded),
-                static_cast<unsigned long long>(counters.decode_errors.load()), width, height, avg_decode_ms);
-    std::printf("audio: packets=%llu frames=%llu\n", static_cast<unsigned long long>(counters.audio_packets.load()),
-                static_cast<unsigned long long>(counters.audio_frames.load()));
-    std::printf("net: fps=%.1f bitrate_mbps=%.1f rtt_ms=%.1f dropped_frames=%llu fec_recovered_stripes=%llu\n", net.fps,
-                net.bitrate_mbps, net.rtt_ms, static_cast<unsigned long long>(net.dropped_frames),
-                static_cast<unsigned long long>(net.fec_recovered_stripes));
+    {
+        char buf[256]{};
+        std::snprintf(buf, sizeof(buf),
+                      "video: received=%llu decoded=%llu decode_errors=%llu width=%u height=%u avg_decode_ms=%.1f",
+                      static_cast<unsigned long long>(counters.received.load()),
+                      static_cast<unsigned long long>(decoded),
+                      static_cast<unsigned long long>(counters.decode_errors.load()), width, height, avg_decode_ms);
+        report(buf);
+    }
+    {
+        char buf[128]{};
+        std::snprintf(buf, sizeof(buf), "audio: packets=%llu frames=%llu",
+                      static_cast<unsigned long long>(counters.audio_packets.load()),
+                      static_cast<unsigned long long>(counters.audio_frames.load()));
+        report(buf);
+    }
+    {
+        char buf[192]{};
+        std::snprintf(buf, sizeof(buf),
+                      "net: fps=%.1f bitrate_mbps=%.1f rtt_ms=%.1f dropped_frames=%llu fec_recovered_stripes=%llu",
+                      net.fps, net.bitrate_mbps, net.rtt_ms, static_cast<unsigned long long>(net.dropped_frames),
+                      static_cast<unsigned long long>(net.fec_recovered_stripes));
+        report(buf);
+    }
     {
         std::lock_guard<std::mutex> lock(counters.mutex);
         if (!counters.first_decode_error.empty()) {
-            std::printf("first_decode_error: %s\n", counters.first_decode_error.c_str());
+            report("first_decode_error: " + counters.first_decode_error);
         }
         if (!counters.disconnect_reason.empty()) {
-            std::printf("disconnected: %s\n", Utf8(counters.disconnect_reason).c_str());
+            report("disconnected: " + Utf8(counters.disconnect_reason));
         }
     }
 

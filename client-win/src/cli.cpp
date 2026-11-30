@@ -79,7 +79,11 @@ LaunchOptions ParseCommandLine(int argc, wchar_t** argv) {
                 opt.error = L"无效的参数: " + key;
                 return opt;
             }
-            if (key == L"--connect") opt.mode = LaunchOptions::Mode::kDirect;
+            // --connect means "straight into the stream window", but an explicit mode flag wins:
+            // `--headless --connect host` runs the headless probe against that host.
+            if (key == L"--connect" && opt.mode == LaunchOptions::Mode::kGui) {
+                opt.mode = LaunchOptions::Mode::kDirect;
+            }
             opt.host = Narrow(value);
             ++i;
         } else if (key == L"--seconds" || key == L"--width" || key == L"--height" || key == L"--fps" ||

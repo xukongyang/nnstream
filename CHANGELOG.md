@@ -8,6 +8,7 @@ All notable changes to `nnStream` are documented in this file.
 
 ### Added
 - **Native Windows Client (Windows → Windows)**: connect from another Windows 10/11 PC to a Windows host with a zero-dependency single executable — Media Foundation hardware HEVC decoding, D3D11 rendering (fullscreen ↔ windowed toggle), WASAPI audio, mouse/keyboard forwarding with stuck-key protection, connection-loss detection and a live stats HUD. Build with `client-win\build.bat`; usage in [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
+- **TCP media mode (SSH tunnels)**: an optional mode that carries video, audio and input over the TCP control connection instead of UDP, so a single forwarded port (`ssh -L 48990:...`) is enough to reach a host behind an SSH tunnel. Negotiated automatically at connect time and fully backward compatible with older hosts and clients.
 
 ## [0.2.1] - 2026-11-28
 

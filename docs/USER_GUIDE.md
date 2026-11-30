@@ -70,6 +70,17 @@ Stream a Windows host to another Windows 10/11 PC from a native, dependency-free
 ### Security warning
 `nnStream`'s streaming protocol is **not encrypted**. When connecting over the public internet, always go through an encrypted tunnel such as **Tailscale** or **WireGuard**; exposing the ports directly leaks everything on screen and every keystroke you send.
 
+### Reaching a host through an SSH tunnel (TCP media mode)
+SSH port forwarding only carries TCP, while nnStream puts video, audio and input on a UDP port by default — so forwarding `48990` alone shows no picture. Tick **TCP media** in the main window (or pass `--tcp-media`) and everything travels over the TCP control connection itself, so a single forwarded port is enough:
+
+```bash
+ssh -N -L 48990:127.0.0.1:48990 user@home-host
+```
+Then connect the client to `127.0.0.1`. This also gives you SSH's encryption for free. The trade-off is TCP retransmission jitter: fine for work, less so for fast motion — keep the bitrate around 10–20 Mbps.
+
+- Both the host and the client must run a version that supports the mode; with an old host the client reports "host does not support TCP media" instead of connecting.
+- The mode is negotiated at connect time and changes nothing when the box is unticked.
+
 ### Known limitations
 - While fullscreen, `Win` and `Alt+Tab` act on your local PC (taking them to the host is planned).
 - HDR (10-bit) and gamepad passthrough are macOS-client-only for now.

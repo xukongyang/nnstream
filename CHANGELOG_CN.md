@@ -8,6 +8,7 @@
 
 ### 新增
 - **原生 Windows 客户端（Windows → Windows）**：以零依赖单文件程序从另一台 Windows 10/11 电脑连接 Windows 主机——Media Foundation 硬解 HEVC、D3D11 渲染（全屏与窗口切换）、WASAPI 音频、带卡键保护的键鼠转发、断线检测与实时统计 HUD。使用 `client-win\build.bat` 构建；用法见 [docs/zh-CN/USER_GUIDE.md](docs/zh-CN/USER_GUIDE.md)。
+- **TCP 媒体模式（SSH 隧道）**：可选模式，把画面、声音与键鼠改走 TCP 控制连接而非 UDP，只需转发一个端口（`ssh -L 48990:...`）即可访问 SSH 隧道另一端的主机。连接时自动协商，与新旧主机、客户端完全兼容。
 
 ## [0.2.1] - 2026-11-28
 

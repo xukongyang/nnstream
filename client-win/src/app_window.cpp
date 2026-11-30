@@ -27,7 +27,7 @@ constexpr UINT WM_APP_STREAM_ENDED = WM_APP + 2;   // lparam: std::wstring* reas
 // Rounding a 9pt dialog font means control rects need a little slack; the dialog is fixed-size.
 void EnableAllControls(HWND hwnd, bool enabled) {
     for (const int id : {IDC_HOST_COMBO, IDC_MODE_PHYSICAL, IDC_MODE_VDD, IDC_RESOLUTION_COMBO, IDC_FPS_COMBO,
-                         IDC_BITRATE_COMBO, IDC_FEC_COMBO, IDC_AUDIO_CHECK, IDC_CONNECT_BUTTON}) {
+                         IDC_BITRATE_COMBO, IDC_FEC_COMBO, IDC_AUDIO_CHECK, IDC_TCP_MEDIA_CHECK, IDC_CONNECT_BUTTON}) {
         EnableWindow(GetDlgItem(hwnd, id), enabled ? TRUE : FALSE);
     }
 }
@@ -136,6 +136,7 @@ struct AppWindow::Impl {
         SetWindowTextW(GetDlgItem(hwnd, IDC_BITRATE_COMBO),
                        std::to_wstring(settings.bitrate_kbps / 1000).c_str());
         CheckDlgButton(hwnd, IDC_AUDIO_CHECK, settings.audio_enabled ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hwnd, IDC_TCP_MEDIA_CHECK, settings.tcp_media ? BST_CHECKED : BST_UNCHECKED);
         UpdateResolutionEnabled();
     }
 
@@ -165,6 +166,7 @@ struct AppWindow::Impl {
                                                                : 20);
         cfg.bitrate_kbps = *bitrate;
         cfg.audio_enabled = IsDlgButtonChecked(hwnd, IDC_AUDIO_CHECK) == BST_CHECKED;
+        cfg.use_tcp_media = IsDlgButtonChecked(hwnd, IDC_TCP_MEDIA_CHECK) == BST_CHECKED;
         cfg.use_virtual_display = IsDlgButtonChecked(hwnd, IDC_MODE_VDD) == BST_CHECKED;
         if (cfg.use_virtual_display) {
             if (!ResolutionUiSelected(cfg.width, cfg.height)) {
@@ -248,6 +250,7 @@ struct AppWindow::Impl {
         settings.fec_percent = connect_cfg.fec_percent;
         settings.bitrate_kbps = connect_cfg.bitrate_kbps;
         settings.audio_enabled = connect_cfg.audio_enabled;
+        settings.tcp_media = connect_cfg.use_tcp_media;
         SaveSettings(DefaultSettingsPath(), settings);
 
         if (IsLoopbackHost(connect_host)) stream->SetNotice(L"连接的是本机：键鼠转发已关闭");

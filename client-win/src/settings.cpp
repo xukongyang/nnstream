@@ -74,6 +74,7 @@ Settings LoadSettings(const std::filesystem::path& path) {
                                 ? DisplayMode::kVirtualDisplay
                                 : DisplayMode::kPhysicalPrimary;
     settings.audio_enabled = value->GetBool("audio_enabled", true);
+    settings.tcp_media = value->GetBool("tcp_media", false);
 
     uint64_t fps = 0;
     if (ReadWholeNumber(*value, "fps", 65535, fps) && IsOneOf(fps, kFpsChoices)) {
@@ -112,6 +113,7 @@ bool SaveSettings(const std::filesystem::path& path, const Settings& s) {
     value.SetNumber("fec_percent", s.fec_percent);
     value.SetNumber("bitrate_kbps", static_cast<double>(s.bitrate_kbps));
     value.SetBool("audio_enabled", s.audio_enabled);
+    value.SetBool("tcp_media", s.tcp_media);
 
     std::filesystem::path tmp = path;
     tmp += ".tmp";

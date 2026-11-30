@@ -45,8 +45,10 @@ add_executable(nnstream-client WIN32
     src/video_renderer.cpp
     res/app.rc
 )
+# rc.exe's #include of main_dialog.rc is invisible to Ninja's dependency scan: without this the
+# dialog template silently stays stale in the exe after it is edited (it did exactly that once).
 set_source_files_properties(res/app.rc PROPERTIES
-    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../host-win/res/nnstream.ico"
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../host-win/res/nnstream.ico;${CMAKE_CURRENT_SOURCE_DIR}/res/main_dialog.rc"
 )
 # The resource compiler reads the UTF-16 dialog script; keep rc.exe from guessing.
 set(CMAKE_RC_FLAGS "${CMAKE_RC_FLAGS}")

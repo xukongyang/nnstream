@@ -20,6 +20,7 @@ struct Settings {
     uint16_t fps = 60, fec_percent = 10;
     uint32_t bitrate_kbps = 30000;
     bool audio_enabled = true;
+    bool tcp_media = false;                  // media inside the TCP control connection (for SSH tunnels etc.)
 };
 
 inline constexpr size_t kMaxRecentHosts = 5;

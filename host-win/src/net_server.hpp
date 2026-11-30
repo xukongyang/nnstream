@@ -56,6 +56,7 @@ private:
     void TcpAcceptLoop();
     void HandleTcpClient(SOCKET client_sock, const sockaddr_in& client_addr);
     void UdpRecvLoop();
+    void DispatchUdpDatagram(const uint8_t* data, size_t len);
     static bool RecvAll(SOCKET sock, void* buf, size_t len);
     static bool SendAll(SOCKET sock, const void* buf, size_t len);
 
@@ -70,6 +71,7 @@ private:
     mutable std::mutex client_udp_mutex_;
     sockaddr_in client_udp_addr_{};
     bool has_client_udp_addr_ = false;
+    bool tcp_media_ = false; // negotiated per connection from ClientHello capabilities
     std::string client_ip_;
 
     nn::proto::ServerHello server_hello_{};

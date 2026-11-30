@@ -165,10 +165,19 @@ bool NetServer::SendDisplayColorInfo(const nn::proto::DisplayColorInfo& info) {
 }
 
 bool NetServer::SendUdpToClient(const uint8_t* data, size_t len) {
+    {
+        std::lock_guard<std::mutex> lock(client_udp_mutex_);
+        if (tcp_media_) {
+            // TCP media: wrap the legacy datagram in a MediaPacket control message. SendControl
+            // Message takes the tcp_send_mutex, so video/audio senders stay serialized.
+            return SendControlMessage(nn::proto::ControlMsgType::MediaPacket, data,
+                                      static_cast<uint32_t>(len));
+        }
+        if (!has_client_udp_addr_) return false;
+    }
     sockaddr_in dst{};
     {
         std::lock_guard<std::mutex> lock(client_udp_mutex_);
-        if (!has_client_udp_addr_) return false;
         dst = client_udp_addr_;
     }
     int sent = sendto(udp_sock_,
@@ -178,6 +187,87 @@ bool NetServer::SendUdpToClient(const uint8_t* data, size_t len) {
                       reinterpret_cast<const sockaddr*>(&dst),
                       sizeof(dst));
     return sent == static_cast<int>(len);
+}
+
+// Shared by the UDP receive loop and TCP-media mode: one place decides what a legacy datagram
+// means (input injection, ping→pong, video feedback).
+void NetServer::DispatchUdpDatagram(const uint8_t* data, size_t len) {
+    if (len < sizeof(nn::proto::UdpHeader)) return;
+    nn::proto::UdpHeader uh{};
+    std::memcpy(&uh, data, sizeof(uh));
+    if (uh.magic != nn::proto::kMagic) return;
+    const uint8_t* body = data + sizeof(uh);
+    const size_t body_len = len - sizeof(uh);
+    const auto dispatch = [&](nn::proto::UdpPacketType type, const uint8_t* p, size_t n) {
+        switch (type) {
+            case nn::proto::UdpPacketType::MouseMoveAbs:
+                if (n == sizeof(nn::proto::MouseMoveAbsPacket) && callbacks_.on_mouse_abs) {
+                    nn::proto::MouseMoveAbsPacket pkt{};
+                    std::memcpy(&pkt, p, sizeof(pkt));
+                    callbacks_.on_mouse_abs(pkt);
+                }
+                break;
+            case nn::proto::UdpPacketType::MouseMoveRel:
+                if (n == sizeof(nn::proto::MouseMoveRelPacket) && callbacks_.on_mouse_rel) {
+                    nn::proto::MouseMoveRelPacket pkt{};
+                    std::memcpy(&pkt, p, sizeof(pkt));
+                    callbacks_.on_mouse_rel(pkt);
+                }
+                break;
+            case nn::proto::UdpPacketType::MouseButton:
+                if (n == sizeof(nn::proto::MouseButtonPacket) && callbacks_.on_mouse_btn) {
+                    nn::proto::MouseButtonPacket pkt{};
+                    std::memcpy(&pkt, p, sizeof(pkt));
+                    callbacks_.on_mouse_btn(pkt);
+                }
+                break;
+            case nn::proto::UdpPacketType::MouseWheel:
+                if (n == sizeof(nn::proto::MouseWheelPacket) && callbacks_.on_mouse_wheel) {
+                    nn::proto::MouseWheelPacket pkt{};
+                    std::memcpy(&pkt, p, sizeof(pkt));
+                    callbacks_.on_mouse_wheel(pkt);
+                }
+                break;
+            case nn::proto::UdpPacketType::KeyEvent:
+                if (n == sizeof(nn::proto::KeyEventPacket) && callbacks_.on_key) {
+                    nn::proto::KeyEventPacket pkt{};
+                    std::memcpy(&pkt, p, sizeof(pkt));
+                    callbacks_.on_key(pkt);
+                }
+                break;
+            case nn::proto::UdpPacketType::GamepadState:
+                if (n == sizeof(nn::proto::GamepadStatePacket) && callbacks_.on_gamepad) {
+                    nn::proto::GamepadStatePacket pkt{};
+                    std::memcpy(&pkt, p, sizeof(pkt));
+                    callbacks_.on_gamepad(pkt);
+                }
+                break;
+            case nn::proto::UdpPacketType::VideoFeedback:
+                if (n == sizeof(nn::proto::VideoFeedbackPacket) && callbacks_.on_request_idr) {
+                    nn::proto::VideoFeedbackPacket pkt{};
+                    std::memcpy(&pkt, p, sizeof(pkt));
+                    if (pkt.request_idr) callbacks_.on_request_idr();
+                }
+                break;
+            case nn::proto::UdpPacketType::Ping: {
+                if (n != sizeof(nn::proto::PingPacket)) break;
+                uint8_t pong_buf[sizeof(nn::proto::UdpHeader) + sizeof(nn::proto::PingPacket)];
+                nn::proto::UdpHeader ph = uh;
+                ph.packet_type = static_cast<uint8_t>(nn::proto::UdpPacketType::Pong);
+                nn::proto::PingPacket pp{};
+                std::memcpy(&pp, body, sizeof(pp));
+                pp.server_recv_ts_us = NowMicros();
+                std::memcpy(pong_buf, &ph, sizeof(ph));
+                std::memcpy(pong_buf + sizeof(ph), &pp, sizeof(pp));
+                SendUdpToClient(pong_buf, sizeof(pong_buf));
+                break;
+            }
+            default:
+                break;
+        }
+    };
+    (void)body;
+    dispatch(static_cast<nn::proto::UdpPacketType>(uh.packet_type), body, body_len);
 }
 
 void NetServer::TcpAcceptLoop() {
@@ -234,8 +324,22 @@ void NetServer::HandleTcpClient(SOCKET client_sock, const sockaddr_in& client_ad
                         client_udp_addr_ = client_addr;
                         client_udp_addr_.sin_port = htons(hello.client_udp_port);
                         has_client_udp_addr_ = true;
+                        // TCP media: when the client offered the capability and this host
+                        // supports it, every "UDP datagram" (media + input) travels inside a
+                        // MediaPacket control message on this very connection.
+                        tcp_media_ = (hello.capabilities & nn::proto::kClientCapTcpMedia) != 0;
                     }
-                    SendControlMessage(nn::proto::ControlMsgType::ServerHello, &server_hello_, sizeof(server_hello_));
+                    nn::proto::ServerHello reply = server_hello_;
+                    if (tcp_media_) reply.capabilities |= nn::proto::kServerCapTcpMedia;
+                    SendControlMessage(nn::proto::ControlMsgType::ServerHello, &reply, sizeof(reply));
+                }
+                break;
+            }
+            case nn::proto::ControlMsgType::MediaPacket: {
+                // TCP media inbound: unwrap the legacy UDP datagram and run the exact same
+                // dispatch the UDP loop uses, so input/ping/feedback behave identically.
+                if (payload.size() >= sizeof(nn::proto::UdpHeader)) {
+                    DispatchUdpDatagram(payload.data(), payload.size());
                 }
                 break;
             }
@@ -370,82 +474,7 @@ void NetServer::UdpRecvLoop() {
             }
         }
 
-        const uint8_t* body = buf.data() + sizeof(uh);
-        const size_t body_len = static_cast<size_t>(n) - sizeof(uh);
-
-        switch (static_cast<nn::proto::UdpPacketType>(uh.packet_type)) {
-            case nn::proto::UdpPacketType::MouseMoveAbs:
-                if (body_len == sizeof(nn::proto::MouseMoveAbsPacket) && callbacks_.on_mouse_abs) {
-                    nn::proto::MouseMoveAbsPacket p{};
-                    std::memcpy(&p, body, sizeof(p));
-                    callbacks_.on_mouse_abs(p);
-                }
-                break;
-            case nn::proto::UdpPacketType::MouseMoveRel:
-                if (body_len == sizeof(nn::proto::MouseMoveRelPacket) && callbacks_.on_mouse_rel) {
-                    nn::proto::MouseMoveRelPacket p{};
-                    std::memcpy(&p, body, sizeof(p));
-                    callbacks_.on_mouse_rel(p);
-                }
-                break;
-            case nn::proto::UdpPacketType::MouseButton:
-                if (body_len == sizeof(nn::proto::MouseButtonPacket) && callbacks_.on_mouse_btn) {
-                    nn::proto::MouseButtonPacket p{};
-                    std::memcpy(&p, body, sizeof(p));
-                    callbacks_.on_mouse_btn(p);
-                }
-                break;
-            case nn::proto::UdpPacketType::MouseWheel:
-                if (body_len == sizeof(nn::proto::MouseWheelPacket) && callbacks_.on_mouse_wheel) {
-                    nn::proto::MouseWheelPacket p{};
-                    std::memcpy(&p, body, sizeof(p));
-                    callbacks_.on_mouse_wheel(p);
-                }
-                break;
-            case nn::proto::UdpPacketType::KeyEvent:
-                if (body_len == sizeof(nn::proto::KeyEventPacket) && callbacks_.on_key) {
-                    nn::proto::KeyEventPacket p{};
-                    std::memcpy(&p, body, sizeof(p));
-                    callbacks_.on_key(p);
-                }
-                break;
-            case nn::proto::UdpPacketType::GamepadState:
-                if (body_len == sizeof(nn::proto::GamepadStatePacket) && callbacks_.on_gamepad) {
-                    nn::proto::GamepadStatePacket p{};
-                    std::memcpy(&p, body, sizeof(p));
-                    callbacks_.on_gamepad(p);
-                }
-                break;
-            case nn::proto::UdpPacketType::Ping:
-                if (body_len == sizeof(nn::proto::PingPacket)) {
-                    uint8_t pong_buf[sizeof(nn::proto::UdpHeader) + sizeof(nn::proto::PingPacket)];
-                    nn::proto::UdpHeader ph = uh;
-                    ph.packet_type = static_cast<uint8_t>(nn::proto::UdpPacketType::Pong);
-                    nn::proto::PingPacket pp{};
-                    std::memcpy(&pp, body, sizeof(pp));
-                    pp.server_recv_ts_us = NowMicros();
-                    std::memcpy(pong_buf, &ph, sizeof(ph));
-                    std::memcpy(pong_buf + sizeof(ph), &pp, sizeof(pp));
-                    sendto(udp_sock_,
-                           reinterpret_cast<const char*>(pong_buf),
-                           sizeof(pong_buf),
-                           0,
-                           reinterpret_cast<const sockaddr*>(&from),
-                           from_len);
-                }
-                break;
-            case nn::proto::UdpPacketType::VideoFeedback:
-                if (body_len == sizeof(nn::proto::VideoFeedbackPacket)) {
-                    nn::proto::VideoFeedbackPacket fb{};
-                    std::memcpy(&fb, body, sizeof(fb));
-                    if (fb.request_idr && callbacks_.on_request_idr) {
-                        callbacks_.on_request_idr();
-                    }
-                }
-                break;
-            default:
-                break;
-        }
+        DispatchUdpDatagram(buf.data(), static_cast<size_t>(n));
     }
 
     if (mmcss) {

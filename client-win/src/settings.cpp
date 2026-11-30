@@ -67,8 +67,8 @@ Settings LoadSettings(const std::filesystem::path& path) {
     const auto value = nn::json::Value::Parse(text);
     if (!value) return settings;
 
-    settings.host = value->GetString("host", "192.168.1.198");
-    if (settings.host.empty()) settings.host = "192.168.1.198";
+    settings.host = value->GetString("host", "127.0.0.1");
+    if (settings.host.empty()) settings.host = "127.0.0.1";
     settings.recent_hosts = value->GetStringArray("recent_hosts");
     if (settings.recent_hosts.size() > kMaxRecentHosts) settings.recent_hosts.resize(kMaxRecentHosts);
     settings.display_mode = value->GetString("display_mode", "physical") == "virtual"
@@ -78,12 +78,12 @@ Settings LoadSettings(const std::filesystem::path& path) {
     settings.tcp_media = value->GetBool("tcp_media", true);
     {
         uint64_t codec = 0;
-        // Unknown or pre-0.2.4 settings files fall back to H.264, the default pick.
+        // Unknown or pre-0.2.4 settings files fall back to HEVC, the default pick.
         if (ReadWholeNumber(*value, "codec", 255, codec) &&
             (codec == 1 || codec == 3 || codec == 4)) { // Hevc8Bit / H264 / Av1
             settings.codec = static_cast<uint8_t>(codec);
         } else {
-            settings.codec = 3;
+            settings.codec = 1;
         }
     }
 

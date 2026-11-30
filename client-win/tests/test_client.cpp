@@ -243,7 +243,7 @@ void WriteText(const std::filesystem::path& path, std::string_view text) {
 }
 
 bool IsDefault(const nn::client::Settings& s) {
-    return s.host == "192.168.1.198" && s.recent_hosts.empty() && s.display_mode == nn::client::DisplayMode::kPhysicalPrimary &&
+    return s.host == "127.0.0.1" && s.recent_hosts.empty() && s.display_mode == nn::client::DisplayMode::kPhysicalPrimary &&
            s.width == 1920 && s.height == 1080 && s.fps == 30 && s.fec_percent == 10 && s.bitrate_kbps == 30000 &&
            s.audio_enabled && s.tcp_media;
 }

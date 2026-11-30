@@ -13,13 +13,13 @@ namespace nn::client {
 enum class DisplayMode { kPhysicalPrimary, kVirtualDisplay };
 
 struct Settings {
-    std::string host = "192.168.1.198";        // last connected host address; pre-filled default
+    std::string host = "127.0.0.1";            // last connected host address; pre-filled default
     std::vector<std::string> recent_hosts;     // most recent first, deduplicated, at most kMaxRecentHosts
     DisplayMode display_mode = DisplayMode::kPhysicalPrimary;
     uint16_t width = 1920, height = 1080;      // only used with DisplayMode::kVirtualDisplay
     uint16_t fps = 30, fec_percent = 10;
     uint32_t bitrate_kbps = 30000;
-    uint8_t codec = 3;                         // nn::proto::CodecType; 3 = H264 (the default pick)
+    uint8_t codec = 1;                         // nn::proto::CodecType; 1 = Hevc8Bit (the default pick)
     bool audio_enabled = true;
     bool tcp_media = true;                   // media inside the TCP control connection (SSH tunnels etc.);
                                              // the planned main use, so it starts checked

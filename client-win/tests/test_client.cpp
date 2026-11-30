@@ -245,7 +245,7 @@ void WriteText(const std::filesystem::path& path, std::string_view text) {
 bool IsDefault(const nn::client::Settings& s) {
     return s.host.empty() && s.recent_hosts.empty() && s.display_mode == nn::client::DisplayMode::kPhysicalPrimary &&
            s.width == 1920 && s.height == 1080 && s.fps == 60 && s.fec_percent == 10 && s.bitrate_kbps == 30000 &&
-           s.audio_enabled && !s.tcp_media;
+           s.audio_enabled && s.tcp_media;
 }
 
 void SettingsRoundTrip() {
@@ -261,7 +261,7 @@ void SettingsRoundTrip() {
     saved.fec_percent = 20;
     saved.bitrate_kbps = 80000;
     saved.audio_enabled = false;
-    saved.tcp_media = true;
+    saved.tcp_media = false; // the opposite of the default, so the round trip proves persistence
     NN_CHECK(nn::client::SaveSettings(path, saved));
     NN_CHECK(std::filesystem::exists(path));
 
@@ -273,7 +273,7 @@ void SettingsRoundTrip() {
     NN_CHECK(loaded.fps == 120 && loaded.fec_percent == 20);
     NN_CHECK(loaded.bitrate_kbps == 80000);
     NN_CHECK(!loaded.audio_enabled);
-    NN_CHECK(loaded.tcp_media);
+    NN_CHECK(!loaded.tcp_media);
 
     // Saving again over the existing file must succeed as well.
     saved.fps = 30;

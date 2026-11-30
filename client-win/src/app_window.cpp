@@ -142,15 +142,15 @@ struct AppWindow::Impl {
         fill_combo(GetDlgItem(hwnd, IDC_FEC_COMBO), {L"0", L"10", L"15", L"20"});
         // Preset Mbps values; the box stays editable for anything else in range.
         fill_combo(GetDlgItem(hwnd, IDC_BITRATE_COMBO), {L"5", L"10", L"20", L"30"});
-        // HEVC first and default (best quality-per-bit for the desktop); unknown saved values
-        // fall back to it. H.264 decodes everywhere, AV1 needs capable hardware at both ends.
-        fill_combo(GetDlgItem(hwnd, IDC_CODEC_COMBO), {L"HEVC (默认画质)", L"H.264 (兼容)", L"AV1 (高效压缩)"});
+        // H.264 first and default: every Windows decodes it, so it works with the least setup.
+        // HEVC is the quality pick; AV1 needs capable hardware at both ends.
+        fill_combo(GetDlgItem(hwnd, IDC_CODEC_COMBO), {L"H.264 (兼容)", L"HEVC (默认画质)", L"AV1 (高效压缩)"});
         if (settings.codec == static_cast<uint8_t>(nn::proto::CodecType::Av1)) {
             ComboBox_SetCurSel(GetDlgItem(hwnd, IDC_CODEC_COMBO), 2);
-        } else if (settings.codec == static_cast<uint8_t>(nn::proto::CodecType::H264)) {
+        } else if (settings.codec == static_cast<uint8_t>(nn::proto::CodecType::Hevc8Bit)) {
             ComboBox_SetCurSel(GetDlgItem(hwnd, IDC_CODEC_COMBO), 1);
         } else {
-            ComboBox_SetCurSel(GetDlgItem(hwnd, IDC_CODEC_COMBO), 0); // HEVC
+            ComboBox_SetCurSel(GetDlgItem(hwnd, IDC_CODEC_COMBO), 0); // H.264
         }
         CheckRadioButton(hwnd, IDC_MODE_PHYSICAL, IDC_MODE_VDD,
                          settings.display_mode == DisplayMode::kVirtualDisplay ? IDC_MODE_VDD : IDC_MODE_PHYSICAL);
@@ -203,10 +203,10 @@ struct AppWindow::Impl {
                                                                ? 15
                                                                : 20);
         cfg.bitrate_kbps = *bitrate;
-        // 0 = HEVC (default), 1 = H.264, 2 = AV1 — matching the combo fill order above.
+        // 0 = H.264 (default), 1 = HEVC, 2 = AV1 — matching the combo fill order above.
         const LONG codec_sel = ComboBox_GetCurSel(GetDlgItem(hwnd, IDC_CODEC_COMBO));
-        cfg.codec = codec_sel <= 0   ? nn::proto::CodecType::Hevc8Bit
-                    : codec_sel == 1 ? nn::proto::CodecType::H264
+        cfg.codec = codec_sel <= 0   ? nn::proto::CodecType::H264
+                    : codec_sel == 1 ? nn::proto::CodecType::Hevc8Bit
                                      : nn::proto::CodecType::Av1;
         cfg.audio_enabled = IsDlgButtonChecked(hwnd, IDC_AUDIO_CHECK) == BST_CHECKED;
         cfg.use_tcp_media = IsDlgButtonChecked(hwnd, IDC_TCP_MEDIA_CHECK) == BST_CHECKED;

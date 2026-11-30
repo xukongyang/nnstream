@@ -532,6 +532,14 @@ private:
         uint32_t frame_id = 1;
         uint64_t last_log_us = NowMicros();
         uint64_t next_paced_frame_us = 0;
+        // For the first ~1.2 s after start, keep encoding the (possibly still) desktop even
+        // without updates: H.264 hardware decoders buffer the first frames and produce nothing
+        // until several have arrived, so a single startup IDR on a still desktop would leave the
+        // client staring at an empty window. Afterwards the change-driven loop takes over.
+        const uint64_t stream_started_ms = GetTickCount64();
+        auto in_startup_window = [&]() {
+            return GetTickCount64() - stream_started_ms < 1200ULL;
+        };
         // Set when the pacer skipped an updated frame; the still-desktop branch flushes it so the
         // final state of a click/interaction always reaches the client.
         bool skipped_update_pending = false;
@@ -598,7 +606,8 @@ private:
             if (!frame.texture) {
                 continue;
             }
-            if (!frame.frame_updated && !force_idr_) {
+            const bool startup_feed = !frame.frame_updated && in_startup_window();
+            if (!frame.frame_updated && !force_idr_ && !startup_feed) {
                 // Desktop went still. If frames were skipped by the pacer while things were
                 // moving, the texture now holds the FINAL state that the user's last click
                 // produced — encode it, or that result never reaches the client and the click
@@ -616,7 +625,8 @@ private:
             // Software frame pacer: active ONLY when the display's actual refresh rate exceeds the
             // requested target_fps (e.g. user chose 30Hz/90Hz while virtual display runs at 60Hz/120Hz).
             // Never delays local cursor updates or IDR keyframes, and adds 0ms latency on idle wakeups.
-            if (!want_idr && cfg.fps > 0 && active_display_hz > static_cast<uint32_t>(cfg.fps) + 1u) {
+            if (!want_idr && !startup_feed && cfg.fps > 0 &&
+                active_display_hz > static_cast<uint32_t>(cfg.fps) + 1u) {
                 const uint64_t interval_us = 1000000ULL / static_cast<uint64_t>(cfg.fps);
                 constexpr uint64_t kJitterToleranceUs = 800ULL;
                 if (next_paced_frame_us > 0 && now_us + kJitterToleranceUs < next_paced_frame_us) {

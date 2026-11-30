@@ -60,6 +60,9 @@ struct SendJob {
 
 class HostApp {
 public:
+    uint16_t control_port_ = nn::proto::kDefaultControlPort;
+    uint16_t media_port_ = nn::proto::kDefaultMediaPort;
+
     bool Start() {
         timeBeginPeriod(1);
         nn::win::SyncThreadToInputDesktop();
@@ -123,7 +126,7 @@ public:
         cbs.on_gamepad = [this](const auto& p) { injector_->InjectGamepad(p); };
 
         std::string err;
-        if (!server_.Start(nn::proto::kDefaultControlPort, nn::proto::kDefaultMediaPort, hello, std::move(cbs), err)) {
+        if (!server_.Start(control_port_, media_port_, hello, std::move(cbs), err)) {
             std::cerr << "[Host] Failed to start NetServer: " << err << "\n";
             return false;
         }
@@ -410,13 +413,21 @@ private:
                 if (job.encoded.is_idr) flags |= nn::proto::kVideoFlagIdr;
                 if (job.encoded.is_hdr) flags |= nn::proto::kVideoFlagHdr10;
 
+                // Tag the frame with the codec actually being encoded (HEVC keeps the HDR split;
+                // H.264/AV1 are always 8-bit SDR) so the client picks the right decoder.
+                const auto cfg_codec = static_cast<nn::proto::CodecType>(job.cfg.codec);
+                const auto wire_codec = cfg_codec == nn::proto::CodecType::H264    ? nn::proto::CodecType::H264
+                                        : cfg_codec == nn::proto::CodecType::Av1    ? nn::proto::CodecType::Av1
+                                        : job.encoded.is_hdr                       ? nn::proto::CodecType::Hevc10BitHdr
+                                                                                   : nn::proto::CodecType::Hevc8Bit;
+
                 auto packetized = packetizer.Packetize(
                     job.frame_id,
                     job.encoded.annexb_data.data(),
                     job.encoded.annexb_data.size(),
                     job.encoded.capture_ts_us,
                     flags,
-                    job.encoded.is_hdr ? nn::proto::CodecType::Hevc10BitHdr : nn::proto::CodecType::Hevc8Bit,
+                    wire_codec,
                     tcp_media ? 0 : job.cfg.fec_percent,
                     job.cfg.bitrate_kbps,
                     job.cfg.fps,
@@ -593,7 +604,11 @@ void AttachParentConsoleIfAvailable() {
     }
 }
 
-int RunWorkerMode(bool redirect_to_log) {
+int RunWorkerMode(bool redirect_to_log, uint16_t control_port = nn::proto::kDefaultControlPort,
+                  uint16_t media_port = nn::proto::kDefaultMediaPort) {
+    HostApp app;
+    app.control_port_ = control_port;
+    app.media_port_ = media_port;
     if (redirect_to_log) {
         nn::win::RedirectStandardStreamsToLog(nn::win::GetLogFilePath(L"host.log"), true);
     }
@@ -608,7 +623,6 @@ int RunWorkerMode(bool redirect_to_log) {
     HANDLE stop_evt = OpenEventW(SYNCHRONIZE, FALSE, nn::win::kWorkerStopEventName);
     HANDLE restore_evt = OpenEventW(SYNCHRONIZE, FALSE, nn::win::kWorkerRestoreDisplayEventName);
 
-    HostApp app;
     if (!app.Start()) {
         if (restore_evt) CloseHandle(restore_evt);
         if (stop_evt) CloseHandle(stop_evt);
@@ -703,9 +717,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
             SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             return nn::win::RunTrayMode();
         }
-        if (mode == L"--console") {
+        if (mode == L"--console" || mode == L"--port") {
+            // "--port N" is a shorthand for a console host on non-default ports, useful when a
+            // service instance already owns 48990/48991.
+            uint16_t control_port = nn::proto::kDefaultControlPort;
+            uint16_t media_port = nn::proto::kDefaultMediaPort;
+            for (size_t i = 0; i < args.size(); ++i) {
+                if (args[i] == L"--port" && i + 1 < args.size()) {
+                    const int parsed = _wtoi(args[i + 1].c_str());
+                    if (parsed > 0 && parsed < 65536) control_port = static_cast<uint16_t>(parsed);
+                    if (parsed > 0 && parsed < 65530) media_port = static_cast<uint16_t>(parsed + 1);
+                }
+            }
             AttachParentConsoleIfAvailable();
-            return RunWorkerMode(/*redirect_to_log=*/false);
+            return RunWorkerMode(/*redirect_to_log=*/false, control_port, media_port);
         }
         if (mode == L"--install-service" || mode == L"--install-service-manual") {
             AttachParentConsoleIfAvailable();

@@ -57,6 +57,14 @@ struct AppWindow::Impl {
     std::thread connect_thread;
     bool streaming = false;
 
+    // Auto-reconnect: set when the session died on its own (not when the user closed the
+    // stream window), consumed by the on_closed hook through a one-shot timer.
+    static constexpr int kReconnectMaxAttempts = 3;
+    static constexpr UINT kReconnectTimerId = 1;
+    static constexpr UINT kReconnectDelayMs = 2000;
+    bool session_lost = false;
+    int reconnect_left = 0;
+
     // Scratch for the connect thread; read by the UI thread after joining it.
     std::string connect_host;
     SessionConfig connect_cfg;
@@ -190,7 +198,11 @@ struct AppWindow::Impl {
         if (!stream) {
             stream = std::make_unique<StreamWindow>();
             StreamWindowOptions options;
-            options.enable_input = !opt_no_input && !IsLoopbackHost(connect_host);
+            // A loopback address normally means the self-loop test on this machine, where
+            // forwarding input would move the local cursor. Through TCP media, though, 127.0.0.1
+            // is the SSH tunnel pointing at the remote host, and forwarding is the whole point.
+            options.enable_input = !opt_no_input &&
+                                   (!IsLoopbackHost(connect_host) || connect_cfg.use_tcp_media);
             options.title = L"nnStream — " + Utf8ToWide(connect_host);
         std::string error;
         if (!stream->Create(inst, options, error)) {
@@ -205,6 +217,7 @@ struct AppWindow::Impl {
         SessionCallbacks callbacks = stream->MakeCallbacks();
         StreamWindow* stream_ptr = stream.get();
         callbacks.on_disconnected = [this, stream_ptr](std::wstring reason) {
+            session_lost = true; // a loss, not a user hang-up: eligible for auto-reconnect
             stream_ptr->OnConnectionLost(std::move(reason));
         };
         session = std::make_unique<Session>();
@@ -253,15 +266,25 @@ struct AppWindow::Impl {
         settings.tcp_media = connect_cfg.use_tcp_media;
         SaveSettings(DefaultSettingsPath(), settings);
 
-        if (IsLoopbackHost(connect_host)) stream->SetNotice(L"连接的是本机：键鼠转发已关闭");
+        if (IsLoopbackHost(connect_host) && !connect_cfg.use_tcp_media) {
+            stream->SetNotice(L"连接的是本机：键鼠转发已关闭");
+        }
 
         ShowWindow(hwnd, SW_HIDE);
         streaming = true;
+        reconnect_left = kReconnectMaxAttempts;
         stream->SetOnClosed([this](std::wstring reason) {
             streaming = false;
             stream.reset();  // window teardown reads the session, so it must go first
             session.reset();
             ::ShowWindow(hwnd, SW_SHOW);
+            if (session_lost && reconnect_left > 0) {
+                --reconnect_left;
+                SetStatus(reason + L"\n连接丢失，2 秒后自动重连（剩 " + std::to_wstring(reconnect_left) + L" 次）");
+                SetTimer(hwnd, kReconnectTimerId, kReconnectDelayMs, nullptr);
+                return;
+            }
+            session_lost = false;
             SetStatus(std::move(reason));
         });
         stream->AttachSession(session.get());
@@ -292,6 +315,15 @@ struct AppWindow::Impl {
                         impl->UpdateResolutionEnabled();
                         return TRUE;
                     }
+                }
+                break;
+            case WM_TIMER:
+                if (wparam == Impl::kReconnectTimerId) {
+                    KillTimer(hwnd, Impl::kReconnectTimerId);
+                    if (Impl* impl = reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA))) {
+                        impl->OnConnect();
+                    }
+                    return TRUE;
                 }
                 break;
             case WM_APP_CONNECT_RESULT: {

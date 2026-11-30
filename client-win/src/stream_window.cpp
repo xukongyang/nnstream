@@ -537,7 +537,8 @@ int RunDirect(HINSTANCE inst, const LaunchOptions& opt) {
     }
 
     StreamWindowOptions options;
-    options.enable_input = !opt.no_input && !IsLoopbackHost(opt.host);
+    // Loopback means the self-loop test in UDP mode; through TCP media it is the SSH tunnel.
+    options.enable_input = !opt.no_input && (!IsLoopbackHost(opt.host) || opt.use_tcp_media);
     options.quit_on_destroy = true; // --connect mode: the stream window is the whole process
     options.title = L"nnStream — " + Utf8ToWide(opt.host);
 

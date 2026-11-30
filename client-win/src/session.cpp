@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "log.hpp"
 #include "messages.hpp"
 
 #include <windows.h>
@@ -285,6 +286,7 @@ ConnectError Session::Connect(const std::string& host, uint16_t control_port, ui
     udp_thread_ = std::thread(&Session::UdpRecvLoop, this);
     tcp_thread_ = std::thread(&Session::TcpRecvLoop, this);
     ping_thread_ = std::thread(&Session::PingLoop, this);
+    AppendLog("connected to host, threads running");
     return ConnectError::kNone;
 }
 
@@ -490,6 +492,11 @@ void Session::OnConnectionLost(const std::wstring& reason) {
     // connection — and not at all when the owner hung up first.
     if (!connected_.exchange(false)) return;
     running_ = false; // stops the other loops; the owner's Disconnect() closes the sockets
+    {
+        std::string narrow = "session lost: ";
+        for (wchar_t c : reason) narrow += c < 128 ? static_cast<char>(c) : '?';
+        AppendLog(narrow);
+    }
     if (callbacks_.on_disconnected) callbacks_.on_disconnected(reason);
 }
 

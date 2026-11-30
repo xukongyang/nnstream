@@ -20,6 +20,7 @@ add_library(nnstream_client_core STATIC
     src/input.cpp
     src/json_min.cpp
     src/layout.cpp
+    src/log.cpp
     src/messages.cpp
     src/parse_util.cpp
     src/session.cpp

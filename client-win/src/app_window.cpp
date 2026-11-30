@@ -1,4 +1,5 @@
 #include "app_window.hpp"
+#include "log.hpp"
 #include "messages.hpp"
 #include "parse_util.hpp"
 #include "session.hpp"
@@ -225,6 +226,7 @@ struct AppWindow::Impl {
     void OnConnectResult(bool ok) {
         if (connect_thread.joinable()) connect_thread.join();
         EnableAllControls(hwnd, true);
+        AppendLog(ok ? "connect succeeded" : "connect failed: " + Narrow(connect_message));
         if (!ok) {
             stream.reset();
             session.reset();

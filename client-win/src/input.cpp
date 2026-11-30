@@ -1,4 +1,5 @@
 #include "input.hpp"
+#include "log.hpp"
 
 #include <algorithm>
 #include <vector>
@@ -129,6 +130,7 @@ int InputSource::HandleRawInput(LPARAM lparam, const InputContext& ctx, HeldKeys
     if (size == 0) {
         GetRawInputData(handle, RID_INPUT, nullptr, &size, sizeof(RAWINPUTHEADER));
         max_data_size_ = size;
+        AppendLog(size > 0 ? "first raw input event seen" : "first raw input size query failed");
     }
     static thread_local std::vector<BYTE> buffer;
     UINT retry = 0;

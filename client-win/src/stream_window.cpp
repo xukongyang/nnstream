@@ -2,6 +2,7 @@
 #include "audio_sink.hpp"
 #include "input.hpp"
 #include "layout.hpp"
+#include "log.hpp"
 #include "stream_window.hpp"
 #include "messages.hpp"
 #include "parse_util.hpp"
@@ -178,6 +179,7 @@ struct StreamWindow::Impl {
             if (status == DecodeStatus::kGotFrame) {
                 if (!got_first_frame) {
                     got_first_frame = true;
+                    AppendLog("first frame decoded and presented");
                     ApplyOverlay(); // the waiting hint goes away with the first picture
                 }
                 if (w != last_w || h != last_h) {
@@ -323,6 +325,11 @@ struct StreamWindow::Impl {
 
     // Tears the stream down and reports why the window is going away. Safe to call twice.
     void Finish(std::wstring reason) {
+        {
+            std::string narrow = "finish: ";
+            for (wchar_t c : reason) narrow += c < 128 ? static_cast<char>(c) : '?';
+            AppendLog(narrow);
+        }
         queue.Cancel();
         if (session && session->IsConnected()) session->Disconnect();
         PostMessageW(hwnd, WM_APP_DISCONNECTED, 0, reinterpret_cast<LPARAM>(new std::wstring(std::move(reason))));

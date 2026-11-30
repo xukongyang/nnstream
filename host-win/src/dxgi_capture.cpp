@@ -30,6 +30,7 @@ std::string WideToUtf8(const wchar_t* wstr) {
 
 DxgiCapture::~DxgiCapture() {
     Shutdown();
+    gpu_copy_tex_.Reset(); // the cached last frame survives Shutdown() across stream restarts
 }
 
 GpuAdapterInfo DxgiCapture::QueryPrimaryGpuAdapter() {
@@ -96,7 +97,9 @@ GpuAdapterInfo DxgiCapture::QueryPrimaryGpuAdapter() {
 }
 
 void DxgiCapture::Shutdown() {
-    gpu_copy_tex_.Reset();
+    // gpu_copy_tex_ is deliberately kept: it holds the last desktop image so a fresh stream can
+    // emit its first frame instantly even on a still desktop. It is dropped when the D3D11
+    // device changes (checked in AcquireFrame) and released by the destructor.
     duplication_.Reset();
     context_.Reset();
     device_.Reset();
@@ -456,6 +459,15 @@ bool DxgiCapture::AcquireFrame(uint32_t timeout_ms, CapturedFrame& out_frame, bo
     if (!duplication_) {
         out_need_reinit = true;
         return false;
+    }
+    // The cached frame is tied to the D3D11 device it was copied on; a capture re-init creates
+    // a new device, so a stale cross-device texture must go before anything can reuse it.
+    if (gpu_copy_tex_) {
+        Microsoft::WRL::ComPtr<ID3D11Device> tex_device;
+        gpu_copy_tex_->GetDevice(&tex_device);
+        if (tex_device.Get() != device_.Get()) {
+            gpu_copy_tex_ = nullptr;
+        }
     }
 
     DXGI_OUTDUPL_FRAME_INFO info{};

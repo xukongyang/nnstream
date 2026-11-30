@@ -62,6 +62,9 @@ class HostApp {
 public:
     uint16_t control_port_ = nn::proto::kDefaultControlPort;
     uint16_t media_port_ = nn::proto::kDefaultMediaPort;
+    // Lives across stream restarts on purpose: its cached last frame is what lets a fresh
+    // stream produce its first frame instantly on a still desktop.
+    nn::win::DxgiCapture capture_;
 
     bool Start() {
         timeBeginPeriod(1);
@@ -312,7 +315,7 @@ private:
             }
         }
 
-        nn::win::DxgiCapture capture;
+        nn::win::DxgiCapture& capture = capture_;
         std::unique_ptr<nn::win::IVideoEncoder> encoder;
         uint32_t active_display_hz = cfg.fps;
 

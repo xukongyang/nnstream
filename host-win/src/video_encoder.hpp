@@ -19,6 +19,9 @@ struct EncoderConfig {
     DXGI_FORMAT input_format = DXGI_FORMAT_B8G8R8A8_UNORM;
     bool hdr_10bit = false;
     uint8_t intra_refresh_frames = 30;
+    // The wire codec the client asked for. HDR remains HEVC-only; AV1 and H.264 always encode
+    // 8-bit SDR regardless of this flag.
+    nn::proto::CodecType codec = nn::proto::CodecType::Hevc8Bit;
 };
 
 struct EncodedFrame {

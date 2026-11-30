@@ -276,7 +276,16 @@ bool NvencEncoder::Initialize(ID3D11Device* d3d11_device, const EncoderConfig& c
             return false;
         }
 
-        // 2. Verify HEVC hardware encode is supported on this NVIDIA GPU (filters out non-NVENC GPUs like MX150).
+        // 2. Verify the requested codec is supported on this NVIDIA GPU (filters out non-NVENC
+        // GPUs like MX150; AV1 needs RTX 40+).
+        const GUID codec_guid = cfg.codec == nn::proto::CodecType::Av1    ? NV_ENC_CODEC_AV1_GUID
+                                : cfg.codec == nn::proto::CodecType::H264 ? NV_ENC_CODEC_H264_GUID
+                                                                         : NV_ENC_CODEC_HEVC_GUID;
+        const char* codec_name = cfg.codec == nn::proto::CodecType::Av1    ? "AV1"
+                                 : cfg.codec == nn::proto::CodecType::H264 ? "H.264"
+                                                                          : "HEVC";
+        // HDR stays HEVC-only; H.264/AV1 encode 8-bit SDR.
+        try_hdr10 = try_hdr10 && cfg.codec == nn::proto::CodecType::Hevc10BitHdr;
         uint32_t guid_count = 0;
         s = impl_->api.nvEncGetEncodeGUIDCount(impl_->encoder, &guid_count);
         if (s != NV_ENC_SUCCESS || guid_count == 0) {
@@ -290,15 +299,16 @@ bool NvencEncoder::Initialize(ID3D11Device* d3d11_device, const EncoderConfig& c
             attempt_err = std::string("nvEncGetEncodeGUIDs failed: ") + NvencStatusToString(s);
             return false;
         }
-        bool hevc_supported = false;
+        bool codec_supported = false;
         for (uint32_t i = 0; i < actual_guids; ++i) {
-            if (GuidEquals(guids[i], NV_ENC_CODEC_HEVC_GUID)) {
-                hevc_supported = true;
+            if (GuidEquals(guids[i], codec_guid)) {
+                codec_supported = true;
                 break;
             }
         }
-        if (!hevc_supported) {
-            attempt_err = "NVIDIA GPU '" + gpu_name + "' does not support HEVC hardware encoding";
+        if (!codec_supported) {
+            attempt_err = "NVIDIA GPU '" + gpu_name + "' does not support " + codec_name +
+                          " hardware encoding";
             return false;
         }
 
@@ -326,10 +336,10 @@ bool NvencEncoder::Initialize(ID3D11Device* d3d11_device, const EncoderConfig& c
         preset_cfg.presetCfg.version = NV_ENC_CONFIG_VER;
         if (impl_->api.nvEncGetEncodePresetConfigEx) {
             s = impl_->api.nvEncGetEncodePresetConfigEx(
-                impl_->encoder, NV_ENC_CODEC_HEVC_GUID, preset_guid, tuning_info, &preset_cfg);
+                impl_->encoder, codec_guid, preset_guid, tuning_info, &preset_cfg);
         } else {
             s = impl_->api.nvEncGetEncodePresetConfig(
-                impl_->encoder, NV_ENC_CODEC_HEVC_GUID, preset_guid, &preset_cfg);
+                impl_->encoder, codec_guid, preset_guid, &preset_cfg);
         }
         if (s != NV_ENC_SUCCESS) {
             attempt_err = std::string("nvEncGetEncodePresetConfigEx failed: ") + NvencStatusToString(s) +
@@ -340,7 +350,10 @@ bool NvencEncoder::Initialize(ID3D11Device* d3d11_device, const EncoderConfig& c
         impl_->encode_config = preset_cfg.presetCfg;
         impl_->encode_config.version = NV_ENC_CONFIG_VER;
         impl_->encode_config.profileGUID =
-            try_hdr10 ? NV_ENC_HEVC_PROFILE_MAIN10_GUID : NV_ENC_HEVC_PROFILE_MAIN_GUID;
+            cfg.codec == nn::proto::CodecType::Av1    ? NV_ENC_AV1_PROFILE_MAIN_GUID
+            : cfg.codec == nn::proto::CodecType::H264 ? NV_ENC_H264_PROFILE_HIGH_GUID
+            : try_hdr10 ? NV_ENC_HEVC_PROFILE_MAIN10_GUID
+                        : NV_ENC_HEVC_PROFILE_MAIN_GUID;
         impl_->encode_config.gopLength = NVENC_INFINITE_GOPLENGTH;
         impl_->encode_config.frameIntervalP = 1; // Strict IPPP, zero B-frames for minimum latency.
         impl_->encode_config.frameFieldMode = NV_ENC_PARAMS_FRAME_FIELD_MODE_FRAME;
@@ -363,44 +376,71 @@ bool NvencEncoder::Initialize(ID3D11Device* d3d11_device, const EncoderConfig& c
         rc.zeroReorderDelay = 1;
         rc.lowDelayKeyFrameScale = 2;
 
-        auto& hevc = impl_->encode_config.encodeCodecConfig.hevcConfig;
-        hevc.idrPeriod = NVENC_INFINITE_GOPLENGTH;
-        hevc.chromaFormatIDC = 1; // YUV 4:2:0
-        hevc.pixelBitDepthMinus8 = try_hdr10 ? 2 : 0;
-        hevc.repeatSPSPPS = 1;
-        hevc.disableSPSPPS = 0;
-        hevc.outputAUD = 0;
-        hevc.sliceMode = 0;
-        hevc.sliceModeData = 0;
-        hevc.level = NV_ENC_LEVEL_AUTOSELECT;
-        hevc.tier = high_tier ? NV_ENC_TIER_HEVC_HIGH : NV_ENC_TIER_HEVC_MAIN;
-        hevc.enableIntraRefresh = (enable_intra_refresh && cfg.intra_refresh_frames > 0) ? 1 : 0;
-        if (hevc.enableIntraRefresh) {
-            hevc.intraRefreshCnt = cfg.intra_refresh_frames;
-            hevc.intraRefreshPeriod = std::max<uint32_t>(fps * 2u, static_cast<uint32_t>(cfg.intra_refresh_frames) + 1u);
-        } else {
-            hevc.intraRefreshCnt = 0;
-            hevc.intraRefreshPeriod = 0;
-        }
-
-        auto& vui = hevc.hevcVUIParameters;
-        vui.videoSignalTypePresentFlag = 1;
-        vui.videoFormat = NV_ENC_VUI_VIDEO_FORMAT_UNSPECIFIED;
-        vui.videoFullRangeFlag = 0; // Studio/limited range matching HdrP010Converter & SdrNv12Converter.
-        vui.colourDescriptionPresentFlag = 1;
-        if (try_hdr10) {
-            vui.colourPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT2020;
-            vui.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SMPTE2084;
-            vui.colourMatrix = NV_ENC_VUI_MATRIX_COEFFS_BT2020_NCL;
-        } else {
+        if (cfg.codec == nn::proto::CodecType::H264) {
+            auto& h264 = impl_->encode_config.encodeCodecConfig.h264Config;
+            h264.idrPeriod = NVENC_INFINITE_GOPLENGTH;
+            h264.chromaFormatIDC = 1; // YUV 4:2:0
+            h264.repeatSPSPPS = 1;
+            h264.disableSPSPPS = 0;
+            h264.outputAUD = 0;
+            h264.sliceMode = 0;
+            h264.sliceModeData = 0;
+            h264.level = NV_ENC_LEVEL_AUTOSELECT;
+            h264.enableIntraRefresh = 0; // keep the codec matrix small; GOP covers recovery
+            auto& vui = h264.h264VUIParameters;
+            vui.videoSignalTypePresentFlag = 1;
+            vui.videoFormat = NV_ENC_VUI_VIDEO_FORMAT_UNSPECIFIED;
+            vui.videoFullRangeFlag = 0;
+            vui.colourDescriptionPresentFlag = 1;
             vui.colourPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT709;
             vui.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT709;
             vui.colourMatrix = NV_ENC_VUI_MATRIX_COEFFS_BT709;
+        } else if (cfg.codec == nn::proto::CodecType::Av1) {
+            auto& av1 = impl_->encode_config.encodeCodecConfig.av1Config;
+            av1.chromaFormatIDC = 1; // YUV 4:2:0
+            av1.pixelBitDepthMinus8 = 0;
+            av1.level = NV_ENC_LEVEL_AV1_AUTOSELECT;
+            av1.idrPeriod = NVENC_INFINITE_GOPLENGTH;
+        } else {
+            auto& hevc = impl_->encode_config.encodeCodecConfig.hevcConfig;
+            hevc.idrPeriod = NVENC_INFINITE_GOPLENGTH;
+            hevc.chromaFormatIDC = 1; // YUV 4:2:0
+            hevc.pixelBitDepthMinus8 = try_hdr10 ? 2 : 0;
+            hevc.repeatSPSPPS = 1;
+            hevc.disableSPSPPS = 0;
+            hevc.outputAUD = 0;
+            hevc.sliceMode = 0;
+            hevc.sliceModeData = 0;
+            hevc.level = NV_ENC_LEVEL_AUTOSELECT;
+            hevc.tier = high_tier ? NV_ENC_TIER_HEVC_HIGH : NV_ENC_TIER_HEVC_MAIN;
+            hevc.enableIntraRefresh = (enable_intra_refresh && cfg.intra_refresh_frames > 0) ? 1 : 0;
+            if (hevc.enableIntraRefresh) {
+                hevc.intraRefreshCnt = cfg.intra_refresh_frames;
+                hevc.intraRefreshPeriod = std::max<uint32_t>(fps * 2u, static_cast<uint32_t>(cfg.intra_refresh_frames) + 1u);
+            } else {
+                hevc.intraRefreshCnt = 0;
+                hevc.intraRefreshPeriod = 0;
+            }
+
+            auto& vui = hevc.hevcVUIParameters;
+            vui.videoSignalTypePresentFlag = 1;
+            vui.videoFormat = NV_ENC_VUI_VIDEO_FORMAT_UNSPECIFIED;
+            vui.videoFullRangeFlag = 0; // Studio/limited range matching HdrP010Converter & SdrNv12Converter.
+            vui.colourDescriptionPresentFlag = 1;
+            if (try_hdr10) {
+                vui.colourPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT2020;
+                vui.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SMPTE2084;
+                vui.colourMatrix = NV_ENC_VUI_MATRIX_COEFFS_BT2020_NCL;
+            } else {
+                vui.colourPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT709;
+                vui.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT709;
+                vui.colourMatrix = NV_ENC_VUI_MATRIX_COEFFS_BT709;
+            }
         }
 
         std::memset(&impl_->init_params, 0, sizeof(impl_->init_params));
         impl_->init_params.version = NV_ENC_INITIALIZE_PARAMS_VER;
-        impl_->init_params.encodeGUID = NV_ENC_CODEC_HEVC_GUID;
+        impl_->init_params.encodeGUID = codec_guid;
         impl_->init_params.presetGUID = preset_guid;
         impl_->init_params.tuningInfo = tuning_info;
         impl_->init_params.encodeWidth = cfg.width;
@@ -434,7 +474,7 @@ bool NvencEncoder::Initialize(ID3D11Device* d3d11_device, const EncoderConfig& c
         impl_->bitstream_buf = bs_params.bitstreamBuffer;
 
         active_hdr10_ = try_hdr10;
-        std::cout << "[NVENC] Initialized HEVC " << (try_hdr10 ? "10-bit Main10 HDR" : "8-bit Main SDR")
+        std::cout << "[NVENC] Initialized " << codec_name << " " << (try_hdr10 ? "10-bit Main10 HDR" : "8-bit Main SDR")
                   << " on '" << gpu_name << "' [" << profile_tag << "] "
                   << cfg.width << "x" << cfg.height << "@" << fps << "Hz "
                   << (cfg.bitrate_kbps / 1000) << "Mbps"

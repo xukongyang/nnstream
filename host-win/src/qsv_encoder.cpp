@@ -409,6 +409,18 @@ bool QsvEncoder::Initialize(ID3D11Device* d3d11_device, const EncoderConfig& cfg
         return false;
     }
 
+    const mfxU32 want_codec_id = cfg.codec == nn::proto::CodecType::Av1    ? MFX_CODEC_AV1
+                                 : cfg.codec == nn::proto::CodecType::H264 ? MFX_CODEC_AVC
+                                                                          : MFX_CODEC_HEVC;
+    const bool want_av1 = (cfg.codec == nn::proto::CodecType::Av1);
+    const bool want_h264 = (cfg.codec == nn::proto::CodecType::H264);
+    const char* codec_name = want_codec_id == MFX_CODEC_AV1    ? "AV1"
+                             : want_codec_id == MFX_CODEC_AVC  ? "H.264"
+                                                              : "HEVC";
+    // AV1 hardware encode only exists on oneVPL 2.x (11th+ Gen / Arc); the legacy Media SDK path
+    // cannot serve it.
+    const bool want_legacy_fallback = !want_av1;
+
     // 1. Prefer modern Intel oneVPL 2.x (libvpl.dll, Intel Arc / 11th+ Gen).
     bool session_ready = false;
     impl_->vpl_dll = LoadLibraryW(L"libvpl.dll");
@@ -417,7 +429,8 @@ bool QsvEncoder::Initialize(ID3D11Device* d3d11_device, const EncoderConfig& cfg
         if (impl_->loader) {
             SetFilterU32(impl_->api, impl_->loader, "mfxImplDescription.Impl", MFX_IMPL_TYPE_HARDWARE);
             SetFilterU32(impl_->api, impl_->loader, "mfxImplDescription.AccelerationMode", MFX_ACCEL_MODE_VIA_D3D11);
-            SetFilterU32(impl_->api, impl_->loader, "mfxImplDescription.mfxEncoderDescription.encoder.CodecID", MFX_CODEC_HEVC);
+            SetFilterU32(impl_->api, impl_->loader, "mfxImplDescription.mfxEncoderDescription.encoder.CodecID",
+                         want_codec_id);
             mfxStatus sts = impl_->api.CreateSession(impl_->loader, 0, &impl_->session);
             if (sts == MFX_ERR_NONE && impl_->session) {
                 impl_->legacy_mfx_mode = false;
@@ -427,7 +440,7 @@ bool QsvEncoder::Initialize(ID3D11Device* d3d11_device, const EncoderConfig& cfg
     }
 
     // 2. Fallback to legacy Intel Media SDK 1.x (libmfxhw64.dll, 6th-10th Gen Core iGPUs like UHD 620).
-    if (!session_ready) {
+    if (!session_ready && want_legacy_fallback) {
         Shutdown();
         impl_->vpl_dll = LoadLibraryW(L"libmfxhw64.dll");
         if (!impl_->vpl_dll) {
@@ -472,7 +485,10 @@ bool QsvEncoder::Initialize(ID3D11Device* d3d11_device, const EncoderConfig& cfg
 
     const bool src_is_f16 = (cfg.input_format == DXGI_FORMAT_R16G16B16A16_FLOAT);
     const bool src_is_10bit = (cfg.input_format == DXGI_FORMAT_R10G10B10A2_UNORM);
-    const bool want_hdr10 = cfg.hdr_10bit && (src_is_f16 || src_is_10bit);
+    // HDR stays HEVC-only: H.264 has no 10-bit path here and AV1 would need PQ metadata plumbing.
+    const bool hdr_capable = (cfg.codec == nn::proto::CodecType::Hevc8Bit) ||
+                             (cfg.codec == nn::proto::CodecType::Hevc10BitHdr);
+    const bool want_hdr10 = cfg.hdr_10bit && hdr_capable && (src_is_f16 || src_is_10bit);
 
     auto try_init = [&](bool try_hdr10,
                         bool try_low_power,
@@ -499,9 +515,12 @@ bool QsvEncoder::Initialize(ID3D11Device* d3d11_device, const EncoderConfig& cfg
         impl_->enc_param.IOPattern = MFX_IOPATTERN_IN_VIDEO_MEMORY;
 
         auto& mfx = impl_->enc_param.mfx;
-        mfx.CodecId = MFX_CODEC_HEVC;
-        mfx.CodecProfile = static_cast<mfxU16>(try_hdr10 ? MFX_PROFILE_HEVC_MAIN10 : MFX_PROFILE_HEVC_MAIN);
-        mfx.CodecLevel = MFX_LEVEL_UNKNOWN;
+        mfx.CodecId = want_av1 ? MFX_CODEC_AV1 : want_h264 ? MFX_CODEC_AVC : MFX_CODEC_HEVC;
+        mfx.CodecProfile = want_av1 ? static_cast<mfxU16>(MFX_PROFILE_AV1_MAIN)
+                          : want_h264 ? static_cast<mfxU16>(MFX_PROFILE_AVC_HIGH)
+                                      : static_cast<mfxU16>(try_hdr10 ? MFX_PROFILE_HEVC_MAIN10 : MFX_PROFILE_HEVC_MAIN);
+        // 4K H.264 needs an explicit level (5.2 is the highest AVC level); HEVC/AV1 let Query pick.
+        mfx.CodecLevel = want_h264 ? static_cast<mfxU16>(MFX_LEVEL_AVC_52) : MFX_LEVEL_UNKNOWN;
         mfx.LowPower = static_cast<mfxU16>(try_low_power ? MFX_CODINGOPTION_ON : MFX_CODINGOPTION_UNKNOWN);
         mfx.TargetUsage = MFX_TARGETUSAGE_BEST_SPEED;
         // VBR capped at MaxKbps=TargetKbps prevents CABAC bloat/filler overhead on static/desktop
@@ -632,7 +651,7 @@ bool QsvEncoder::Initialize(ID3D11Device* d3d11_device, const EncoderConfig& cfg
 
         cfg_.hdr_10bit = try_hdr10;
         std::cout << "[QSV] Initialized Intel " << (impl_->legacy_mfx_mode ? "Media SDK 1.x" : "oneVPL 2.x")
-                  << " HEVC encoder on '" << gpu_name << "' (" << profile_tag << ", "
+                  << " " << codec_name << " encoder on '" << gpu_name << "' (" << profile_tag << ", "
                   << (try_hdr10 ? "10-bit P010 HDR" : "8-bit NV12 SDR")
                   << ", mult=" << impl_->enc_param.mfx.BRCParamMultiplier
                   << ", targetKbps=" << (static_cast<uint32_t>(impl_->enc_param.mfx.TargetKbps) *
@@ -665,7 +684,8 @@ bool QsvEncoder::Initialize(ID3D11Device* d3d11_device, const EncoderConfig& cfg
     }
 
     impl_->ResetEncoderAndConverters();
-    out_error = "Intel oneVPL HEVC hardware encoder failed on '" + gpu_name + "' (" + last_err + ")";
+    out_error = std::string("Intel QSV ") + codec_name +
+                " hardware encoder failed on '" + gpu_name + "' (" + last_err + ")";
     return false;
 #endif
 }

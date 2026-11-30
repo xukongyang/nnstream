@@ -17,6 +17,8 @@ inline constexpr uint16_t kVideoShardPayloadSize = 1360;
 enum class CodecType : uint8_t {
     Hevc8Bit = 1,
     Hevc10BitHdr = 2,
+    H264 = 3,   // AVC High profile: lowest decode requirements (built into every Windows)
+    Av1 = 4,    // AV1 Main profile 8-bit: needs AV1-capable encoders (RTX 40 / Arc / RDNA2+) and the AV1 codec on the client
 };
 
 // ClientHello::capabilities bits. Unknown bits must be ignored by the peer, so adding a bit is

@@ -137,6 +137,17 @@ public:
         return true;
     }
 
+    // Tells the connected client why the encoder could not start (e.g. this GPU has no AV1
+    // hardware) and that the stream is going away, instead of leaving it on a black screen.
+    void NotifyClientOfEncoderFailure(const std::string& reason) {
+        const std::string text =
+            "编码器初始化失败：" + reason + "（请在客户端改用其他编码格式，如 HEVC）";
+        if (!server_.SendControlMessage(nn::proto::ControlMsgType::ServerError, text.data(),
+                                        static_cast<uint32_t>(text.size()))) {
+            std::cerr << "[Stream] Could not deliver encoder failure to the client\n";
+        }
+    }
+
     void PublishStatus() {
         nn::win::HostStatusSnapshot snap{};
         snap.worker_pid = GetCurrentProcessId();
@@ -322,13 +333,16 @@ private:
             ecfg.input_format = capture.Format();
             ecfg.hdr_10bit = want_hdr;
             ecfg.intra_refresh_frames = cfg.intra_refresh_frames;
+            ecfg.codec = static_cast<nn::proto::CodecType>(cfg.codec);
             encoder = nn::win::CreateVideoEncoderForDevice(capture.Device(), err);
             if (!encoder) {
                 std::cerr << "[Stream] Encoder selection failed: " << err << "\n";
+                NotifyClientOfEncoderFailure(err);
                 return false;
             }
             if (!encoder->Initialize(capture.Device(), ecfg, err)) {
                 std::cerr << "[Stream] " << encoder->BackendName() << " init failed: " << err << "\n";
+                NotifyClientOfEncoderFailure(err);
                 return false;
             }
             active_width_ = static_cast<uint16_t>(ecfg.width);
@@ -336,11 +350,14 @@ private:
             active_hdr_ = encoder->IsHdr10();
             PublishStatus();
 
+            const char* codec_label = ecfg.codec == nn::proto::CodecType::Av1    ? "AV1"
+                                      : ecfg.codec == nn::proto::CodecType::H264 ? "H.264"
+                                      : encoder->IsHdr10()                                       ? "HEVC-10bit-HDR"
+                                                                                                : "HEVC-8bit-SDR";
             std::cout << "[Stream] Pipeline active [" << encoder->BackendName() << "]: " << ecfg.width << "x"
                       << ecfg.height << "@" << ecfg.fps << "Hz (display=" << active_display_hz << "Hz"
                       << (active_display_hz > ecfg.fps + 1 ? ", pacer=ON" : ", pacer=OFF") << ") "
-                      << (ecfg.bitrate_kbps / 1000) << "Mbps "
-                      << (encoder->IsHdr10() ? "HEVC-10bit-HDR" : "HEVC-8bit-SDR") << "\n";
+                      << (ecfg.bitrate_kbps / 1000) << "Mbps " << codec_label << "\n";
 
             nn::proto::DisplayColorInfo color_info{};
             color_info.sdr_white_nits = display_mgr_.QueryPrimarySdrWhiteNits();

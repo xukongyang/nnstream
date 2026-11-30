@@ -85,7 +85,7 @@ bool Contains(const std::wstring& text, const wchar_t* needle) {
 }
 
 void VersionLineIsVersioned() {
-    NN_CHECK(nn::client::VersionLine() == "nnStream Client 0.2.2");
+    NN_CHECK(nn::client::VersionLine() == "nnStream Client 0.2.3");
     NN_CHECK(nn::client::VersionLine() == std::string("nnStream Client ") + nn::client::kClientVersion);
 }
 
@@ -290,12 +290,16 @@ void SettingsLoadFallsBackToDefaults() {
     const auto path = dir / "client.json";
     // Out-of-range values fall back field by field; valid fields are kept.
     WriteText(path,
-              R"({"fps":45,"bitrate_kbps":5000,"width":1234,"height":567,"fec_percent":7,"display_mode":"weird","host":"kept"})");
+              R"({"fps":45,"bitrate_kbps":4000,"width":1234,"height":567,"fec_percent":7,"display_mode":"weird","host":"kept"})");
     const auto bad = nn::client::LoadSettings(path);
     NN_CHECK(bad.fps == 60 && bad.bitrate_kbps == 30000 && bad.fec_percent == 10);
     NN_CHECK(bad.width == 1920 && bad.height == 1080);
     NN_CHECK(bad.display_mode == nn::client::DisplayMode::kPhysicalPrimary);
     NN_CHECK(bad.host == "kept");
+
+    // 5 Mbps is the floor of the accepted range, so it must be kept, not rejected.
+    WriteText(path, R"({"bitrate_kbps":5000})");
+    NN_CHECK(nn::client::LoadSettings(path).bitrate_kbps == 5000);
 
     // Each resolution number is a valid choice, but not as a pair.
     WriteText(path, R"({"width":1920,"height":1440})");
@@ -348,9 +352,9 @@ void ParseBitrateRejectsBadInput() {
     NN_CHECK(nn::client::ParseBitrateKbps(L"30").value_or(0) == 30000);
     NN_CHECK(nn::client::ParseBitrateKbps(L" 50 ").value_or(0) == 50000);
     NN_CHECK(nn::client::ParseBitrateKbps(L"30.5").value_or(0) == 30500);
-    NN_CHECK(nn::client::ParseBitrateKbps(L"10").value_or(0) == 10000);   // lower bound
+    NN_CHECK(nn::client::ParseBitrateKbps(L"5").value_or(0) == 5000);    // lower bound
     NN_CHECK(nn::client::ParseBitrateKbps(L"300").value_or(0) == 300000); // upper bound
-    for (const wchar_t* bad : {L"", L"abc", L"9", L"301", L"-5", L"3 0", L"30Mbps", L"1.2.3", L".5", L"5."}) {
+    for (const wchar_t* bad : {L"", L"abc", L"4", L"301", L"-5", L"3 0", L"30Mbps", L"1.2.3", L".5", L"5."}) {
         // NN_CHECK_MSG prints through a narrow stream, so the label is converted first (ASCII only).
         std::string label;
         for (const wchar_t* p = bad; *p; ++p) label += static_cast<char>(*p);

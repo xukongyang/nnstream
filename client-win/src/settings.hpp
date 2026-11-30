@@ -28,7 +28,7 @@ inline constexpr size_t kMaxRecentHosts = 5;
 inline constexpr uint16_t kFpsChoices[] = {30, 60, 120};
 inline constexpr uint16_t kFecChoices[] = {0, 10, 15, 20};
 inline constexpr uint16_t kResolutionChoices[][2] = {{1920, 1080}, {2560, 1440}, {3840, 2160}};
-inline constexpr uint32_t kBitrateMinKbps = 10000, kBitrateMaxKbps = 300000, kBitrateDefaultKbps = 30000;
+inline constexpr uint32_t kBitrateMinKbps = 5000, kBitrateMaxKbps = 300000, kBitrateDefaultKbps = 30000;
 
 // %APPDATA%\nnStream\client.json
 std::filesystem::path DefaultSettingsPath();

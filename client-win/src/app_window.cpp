@@ -123,6 +123,17 @@ struct AppWindow::Impl {
         for (const std::string& recent : settings.recent_hosts) {
             ComboBox_AddString(host_combo, Utf8ToWide(recent).c_str());
         }
+        // The dialog template cannot carry combo items, so every list is filled in code — without
+        // this the resolution/fps/bitrate/fec boxes are empty and nothing can be picked.
+        const auto fill_combo = [](HWND combo, const std::initializer_list<const wchar_t*>& items) {
+            ComboBox_ResetContent(combo);
+            for (const wchar_t* item : items) ComboBox_AddString(combo, item);
+        };
+        fill_combo(GetDlgItem(hwnd, IDC_RESOLUTION_COMBO), {L"1920x1080", L"2560x1440", L"3840x2160"});
+        fill_combo(GetDlgItem(hwnd, IDC_FPS_COMBO), {L"30", L"60", L"120"});
+        fill_combo(GetDlgItem(hwnd, IDC_FEC_COMBO), {L"0", L"10", L"15", L"20"});
+        // Preset Mbps values; the box stays editable for anything else in range.
+        fill_combo(GetDlgItem(hwnd, IDC_BITRATE_COMBO), {L"5", L"10", L"20", L"30"});
         CheckRadioButton(hwnd, IDC_MODE_PHYSICAL, IDC_MODE_VDD,
                          settings.display_mode == DisplayMode::kVirtualDisplay ? IDC_MODE_VDD : IDC_MODE_PHYSICAL);
         SelectResolutionUi(settings.width, settings.height);
@@ -160,7 +171,7 @@ struct AppWindow::Impl {
         GetWindowTextW(GetDlgItem(hwnd, IDC_BITRATE_COMBO), bitrate_text, 64);
         const auto bitrate = ParseBitrateKbps(bitrate_text);
         if (!bitrate) {
-            SetStatus(L"码率需为 10 到 300 之间的数字");
+            SetStatus(L"码率需为 5 到 300 之间的数字");
             return false;
         }
         cfg.fps = static_cast<uint16_t>(ComboBox_GetCurSel(GetDlgItem(hwnd, IDC_FPS_COMBO)) == 0

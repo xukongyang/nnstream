@@ -54,7 +54,7 @@ std::string ValidateOptions(const LaunchOptions& opt) {
     if (opt.seconds <= 0) return "--seconds must be at least 1";
     if (!IsOneOf(opt.fps, kFpsChoices)) return "--fps must be one of 30, 60, 120";
     if (!IsOneOf(opt.fec_percent, kFecChoices)) return "--fec must be one of 0, 10, 15, 20";
-    if (opt.bitrate_kbps < kBitrateMinKbps || opt.bitrate_kbps > kBitrateMaxKbps) return "--bitrate-mbps must be 10 to 300";
+    if (opt.bitrate_kbps < kBitrateMinKbps || opt.bitrate_kbps > kBitrateMaxKbps) return "--bitrate-mbps must be 5 to 300";
     if (opt.use_virtual_display && !IsResolutionChoice(opt.width, opt.height)) {
         return "--width/--height must be one of 1920x1080, 2560x1440, 3840x2160";
     }

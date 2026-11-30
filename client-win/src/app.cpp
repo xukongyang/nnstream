@@ -219,14 +219,17 @@ int RunHeadless(const LaunchOptions& opt) {
         // video change, a volume key beeps and shows its overlay.
         if (opt.keep_active && Clock::now() >= next_poke) {
             next_poke = Clock::now() + std::chrono::milliseconds(700);
+            // The volume OSD fades over ~1 s: re-sending the key every tick keeps real pixels
+            // changing (cursor motion alone never shows up — DXGI duplication excludes the
+            // cursor layer), so the change-driven encoder keeps producing frames.
+            session.SendKey(0x30, 0xAF, true, true); // volume up: beep + on-screen overlay
+            session.SendKey(0x30, 0xAF, false, true);
             if (poked) {
                 session.SendKey(0x01, 0x1B, true, false); // Esc closes the Start menu
                 session.SendKey(0x01, 0x1B, false, false);
             } else {
                 session.SendKey(0x5B, 0x5B, true, true); // Win opens it
                 session.SendKey(0x5B, 0x5B, false, true);
-                session.SendKey(0x30, 0xAF, true, true); // volume up: beep + on-screen display
-                session.SendKey(0x30, 0xAF, false, true);
             }
             poked = !poked;
         }
@@ -287,11 +290,13 @@ int RunHeadless(const LaunchOptions& opt) {
         report(buf);
     }
     {
-        char buf[192]{};
+        char buf[256]{};
         std::snprintf(buf, sizeof(buf),
-                      "net: fps=%.1f bitrate_mbps=%.1f rtt_ms=%.1f dropped_frames=%llu fec_recovered_stripes=%llu",
+                      "net: fps=%.1f bitrate_mbps=%.1f rtt_ms=%.1f dropped_frames=%llu fec_recovered_stripes=%llu\n"
+                      "timing: avg_frame_interval_ms=%.1f p95_frame_interval_ms=%.1f host_encode_ms=%.1f",
                       net.fps, net.bitrate_mbps, net.rtt_ms, static_cast<unsigned long long>(net.dropped_frames),
-                      static_cast<unsigned long long>(net.fec_recovered_stripes));
+                      static_cast<unsigned long long>(net.fec_recovered_stripes), net.avg_frame_interval_ms,
+                      net.p95_frame_interval_ms, net.host_encode_ms);
         report(buf);
     }
     {

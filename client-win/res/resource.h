@@ -14,5 +14,6 @@
 #define IDC_FEC_COMBO          1008
 #define IDC_AUDIO_CHECK        1009
 #define IDC_TCP_MEDIA_CHECK    1012
+#define IDC_CODEC_COMBO        1013
 #define IDC_CONNECT_BUTTON     1010
 #define IDC_STATUS_TEXT        1011

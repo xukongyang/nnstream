@@ -165,6 +165,12 @@ struct StreamWindow::Impl {
             double decode_ms = 0.0;
             std::string submit_error;
             const bool is_idr = (frame.frame_flags & proto::kVideoFlagIdr) != 0;
+            // Follow the codec tagged on the frame: an older host keeps sending HEVC even when
+            // H.264 was requested, and an UpdateConfig codec change swaps it mid-stream.
+            if (!decoder.EnsureCodec(frame.codec, submit_error)) {
+                Finish(L"解码器切换失败：" + Utf8ToWide(submit_error));
+                return;
+            }
             const DecodeStatus status = decoder.Submit(frame.data.data(), frame.data.size(), is_idr, texture, w, h,
                                                        decode_ms, submit_error);
             if (status == DecodeStatus::kGotFrame) {

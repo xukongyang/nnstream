@@ -19,6 +19,7 @@ struct Settings {
     uint16_t width = 1920, height = 1080;      // only used with DisplayMode::kVirtualDisplay
     uint16_t fps = 30, fec_percent = 10;
     uint32_t bitrate_kbps = 30000;
+    uint8_t codec = 3;                         // nn::proto::CodecType; 3 = H264 (the default pick)
     bool audio_enabled = true;
     bool tcp_media = true;                   // media inside the TCP control connection (SSH tunnels etc.);
                                              // the planned main use, so it starts checked

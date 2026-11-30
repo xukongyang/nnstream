@@ -75,6 +75,16 @@ Settings LoadSettings(const std::filesystem::path& path) {
                                 : DisplayMode::kPhysicalPrimary;
     settings.audio_enabled = value->GetBool("audio_enabled", true);
     settings.tcp_media = value->GetBool("tcp_media", true);
+    {
+        uint64_t codec = 0;
+        // Unknown or pre-0.2.4 settings files fall back to H.264, the default pick.
+        if (ReadWholeNumber(*value, "codec", 255, codec) &&
+            (codec == 1 || codec == 3 || codec == 4)) { // Hevc8Bit / H264 / Av1
+            settings.codec = static_cast<uint8_t>(codec);
+        } else {
+            settings.codec = 3;
+        }
+    }
 
     uint64_t fps = 0;
     if (ReadWholeNumber(*value, "fps", 65535, fps) && IsOneOf(fps, kFpsChoices)) {
@@ -114,6 +124,7 @@ bool SaveSettings(const std::filesystem::path& path, const Settings& s) {
     value.SetNumber("bitrate_kbps", static_cast<double>(s.bitrate_kbps));
     value.SetBool("audio_enabled", s.audio_enabled);
     value.SetBool("tcp_media", s.tcp_media);
+    value.SetNumber("codec", static_cast<double>(s.codec));
 
     std::filesystem::path tmp = path;
     tmp += ".tmp";

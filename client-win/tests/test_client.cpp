@@ -398,7 +398,14 @@ void ConnectSendsHelloAndStartStream() {
     nn::test::FakeHost host;
     NN_CHECK(host.Start("normal"));
     nn::client::Session session;
-    const nn::client::SessionConfig cfg{1920, 1080, 30, 0, 20000, false, false};
+    nn::client::SessionConfig cfg;
+    cfg.width = 1920;
+    cfg.height = 1080;
+    cfg.fps = 30;
+    cfg.fec_percent = 0;
+    cfg.bitrate_kbps = 20000;
+    cfg.codec = nn::proto::CodecType::Hevc8Bit; // explicit for the wire assertion below
+    cfg.audio_enabled = false;                  // keep the wire flags empty for the assertion below
     const auto sc = ConnectAndCaptureStartStream(session, host, cfg);
     NN_CHECK(sc.width == 1920 && sc.height == 1080);
     NN_CHECK(sc.fps == 30 && sc.fec_percent == 0 && sc.bitrate_kbps == 20000);

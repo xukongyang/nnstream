@@ -167,6 +167,7 @@ int RunHeadless(const LaunchOptions& opt) {
     cfg.fps = opt.fps;
     cfg.fec_percent = opt.fec_percent;
     cfg.bitrate_kbps = opt.bitrate_kbps;
+    cfg.codec = static_cast<nn::proto::CodecType>(opt.codec);
     cfg.use_virtual_display = opt.use_virtual_display;
     cfg.audio_enabled = opt.audio_enabled;
     cfg.use_tcp_media = opt.use_tcp_media;
@@ -243,6 +244,11 @@ int RunHeadless(const LaunchOptions& opt) {
         UINT frame_height = 0;
         double decode_ms = 0.0;
         std::string error;
+        // Follow the frame's codec (an older host ignores the request and keeps sending HEVC).
+        if (!decoder.EnsureCodec(frame.codec, error)) {
+            report("ERROR: " + error);
+            return 3;
+        }
         const DecodeStatus status =
             decoder.Submit(frame.data.data(), frame.data.size(), (frame.frame_flags & proto::kVideoFlagIdr) != 0, texture,
                            frame_width, frame_height, decode_ms, error);

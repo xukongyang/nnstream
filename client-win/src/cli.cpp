@@ -67,6 +67,20 @@ LaunchOptions ParseCommandLine(int argc, wchar_t** argv) {
             }
         } else if (key == L"--tcp-media") {
             opt.use_tcp_media = true;
+        } else if (key == L"--codec") {
+            const wchar_t* value = (i + 1 < argc) ? argv[i + 1] : nullptr;
+            const std::wstring name = value ? value : L"";
+            if (name == L"h264" || name == L"264") {
+                opt.codec = 3;
+            } else if (name == L"hevc" || name == L"h265" || name == L"265") {
+                opt.codec = 1;
+            } else if (name == L"av1") {
+                opt.codec = 4;
+            } else {
+                opt.error = L"无效的参数: --codec (h264 / hevc / av1)";
+                return opt;
+            }
+            ++i;
         } else if (key == L"--vdd") {
             opt.use_virtual_display = true;
         } else if (key == L"--no-audio") {

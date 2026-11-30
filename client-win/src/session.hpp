@@ -18,8 +18,11 @@ namespace nn::client {
 
 // What the client asks the host to stream.
 struct SessionConfig {
-    uint16_t width = 1920, height = 1080, fps = 60, fec_percent = 10;
+    uint16_t width = 1920, height = 1080, fps = 30, fec_percent = 10;
     uint32_t bitrate_kbps = 30000;
+    // Wire codec for the host's encoder. An older host ignores this and keeps sending HEVC; the
+    // decoder then follows the codec tagged on each arriving frame.
+    proto::CodecType codec = proto::CodecType::H264;
     bool use_virtual_display = false; // true → kConfigUseVirtualDisplay | kConfigExclusiveVirtualDisplay
     bool audio_enabled = true;
     // Run video/audio/input over the TCP control connection (ControlMsgType::MediaPacket)

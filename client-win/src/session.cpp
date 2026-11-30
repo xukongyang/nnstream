@@ -63,7 +63,7 @@ proto::StreamConfig ToProtoConfig(const SessionConfig& c) {
     cfg.fps = c.fps;
     cfg.fec_percent = c.fec_percent;
     cfg.bitrate_kbps = c.bitrate_kbps;
-    cfg.codec = static_cast<uint8_t>(proto::CodecType::Hevc8Bit);
+    cfg.codec = static_cast<uint8_t>(c.codec);
     cfg.intra_refresh_frames = 30;
     cfg.flags = 0;
     // The host only switches to the virtual display when the exclusive bit is set too; without

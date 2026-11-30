@@ -32,8 +32,12 @@ constexpr size_t kMaxFrameBytes = 32 * 1024 * 1024;
 constexpr UINT kPlaceholderWidth = 1280;
 constexpr UINT kPlaceholderHeight = 720;
 
-const char kNoDecoderMessage[] =
+const char kNoHevcDecoderMessage[] =
     "未找到 HEVC 解码器。请在\"设置 → 应用 → 可选功能 → 添加可选功能\"中安装\"HEVC 视频扩展\"，或安装显卡厂商提供的版本。";
+const char kNoAv1DecoderMessage[] =
+    "未找到 AV1 解码器。请在\"设置 → 应用 → 可选功能 → 添加可选功能\"中安装\"AV1 视频扩展\"，或升级到 Windows 11。";
+// Every Windows ships an H.264 decoder, so a miss here means an unusual system.
+const char kNoH264DecoderMessage[] = "未找到 H.264 解码器。请检查系统 Media Foundation 组件是否完整。";
 
 std::string HresultText(HRESULT hr) {
     char text[16];
@@ -53,13 +57,13 @@ struct ActivateList {
     }
 };
 
-// Enumerates the registered HEVC decoders. On current Windows there is usually exactly one,
-// Microsoft's "HEVC Video Extension" decoder: a synchronous MFT that is not flagged as hardware
-// by the enumerator but decodes on the GPU once it is handed a Direct3D device.
-bool EnumerateHevcDecoders(ActivateList& out) {
+// Enumerates the registered decoders for one compressed subtype. For HEVC there is usually
+// exactly one, Microsoft's "HEVC Video Extension" decoder: a synchronous MFT that is not flagged
+// as hardware by the enumerator but decodes on the GPU once it is handed a Direct3D device.
+bool EnumerateDecoders(const GUID& compressed_subtype, ActivateList& out) {
     MFT_REGISTER_TYPE_INFO input{};
     input.guidMajorType = MFMediaType_Video;
-    input.guidSubtype = MFVideoFormat_HEVC;
+    input.guidSubtype = compressed_subtype;
     const UINT32 flags = MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_HARDWARE |
                          MFT_ENUM_FLAG_SORTANDFILTER;
     const HRESULT hr = MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, flags, &input, nullptr, &out.items, &out.count);
@@ -97,7 +101,8 @@ struct VideoDecoder::Impl {
     // Turns one activated decoder into a ready transform. allow_d3d: hand it the Direct3D device
     // so it decodes on the GPU, if it is capable of that; otherwise it runs in software. Any
     // failure just means "try the next one", so the caller treats kFailed as informational.
-    OpenResult Open(IMFActivate* activate, bool allow_d3d, std::string& error) {
+    OpenResult Open(IMFActivate* activate, bool allow_d3d, const GUID& compressed_subtype,
+                    const char* codec_label, std::string& error) {
         ComPtr<IMFTransform> candidate;
         HRESULT hr = activate->ActivateObject(IID_PPV_ARGS(&candidate));
         if (FAILED(hr)) {
@@ -148,7 +153,7 @@ struct VideoDecoder::Impl {
         ComPtr<IMFMediaType> input_type;
         MFCreateMediaType(&input_type);
         input_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-        input_type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_HEVC); // sequence headers come in the stream
+        input_type->SetGUID(MF_MT_SUBTYPE, compressed_subtype); // sequence headers come in the stream
         input_type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_MixedInterlaceOrProgressive);
         input_type->SetUINT64(MF_MT_PIXEL_ASPECT_RATIO, (static_cast<UINT64>(1) << 32) | 1);
         input_type->SetUINT32(MF_MT_COMPRESSED, TRUE);
@@ -160,7 +165,7 @@ struct VideoDecoder::Impl {
         hr = candidate->SetInputType(0, input_type.Get(), MFT_SET_TYPE_TEST_ONLY);
         if (SUCCEEDED(hr)) hr = candidate->SetInputType(0, input_type.Get(), 0);
         if (FAILED(hr)) {
-            error = "解码器不接受 HEVC 输入 " + HresultText(hr);
+            error = std::string("解码器不接受 ") + codec_label + " 输入 " + HresultText(hr);
             return OpenResult::kFailed;
         }
 
@@ -465,9 +470,18 @@ VideoDecoder::~VideoDecoder() {
     Shutdown();
 }
 
-bool VideoDecoder::Initialize(ID3D11Device* device, std::string& out_error) {
+bool VideoDecoder::Initialize(ID3D11Device* device, std::string& out_error, nn::proto::CodecType codec) {
     Shutdown();
     out_error.clear();
+    device_ = device;
+    codec_ = codec;
+
+    const GUID compressed_subtype = codec == nn::proto::CodecType::H264 ? MFVideoFormat_H264
+                                    : codec == nn::proto::CodecType::Av1 ? MFVideoFormat_AV1
+                                                                        : MFVideoFormat_HEVC;
+    const char* codec_label = codec == nn::proto::CodecType::H264 ? "H.264"
+                              : codec == nn::proto::CodecType::Av1 ? "AV1"
+                                                                  : "HEVC";
 
     // Media Foundation objects are COM objects, so both COM and Media Foundation must be started
     // on this thread first. Both calls are reference counted, so it does not matter whether the
@@ -493,7 +507,7 @@ bool VideoDecoder::Initialize(ID3D11Device* device, std::string& out_error) {
     std::string last_error;
     std::unique_ptr<Impl> software_fallback;
     ActivateList list;
-    if (EnumerateHevcDecoders(list)) {
+    if (EnumerateDecoders(compressed_subtype, list)) {
         any_found = list.count > 0;
         for (UINT32 i = 0; i < list.count && hardware_ == false; ++i) {
             if (!list.items[i]) continue;
@@ -504,7 +518,8 @@ bool VideoDecoder::Initialize(ID3D11Device* device, std::string& out_error) {
                     device->GetImmediateContext(&attempt->context);
                 }
                 last_error.clear();
-                const OpenResult result = attempt->Open(list.items[i], allow_d3d != 0, last_error);
+                const OpenResult result = attempt->Open(list.items[i], allow_d3d != 0, compressed_subtype,
+                                                        codec_label, last_error);
                 if (result == OpenResult::kFailed) continue;
                 if (result == OpenResult::kHardware) {
                     hardware_ = true;
@@ -522,8 +537,24 @@ bool VideoDecoder::Initialize(ID3D11Device* device, std::string& out_error) {
         impl_ = std::move(software_fallback);
         return true;
     }
-    out_error = any_found ? "无法初始化 HEVC 解码器：" + last_error : kNoDecoderMessage;
+    if (any_found) {
+        out_error = std::string("无法初始化 ") + codec_label + " 解码器：" + last_error;
+    } else {
+        out_error = codec == nn::proto::CodecType::Av1      ? kNoAv1DecoderMessage
+                    : codec == nn::proto::CodecType::H264 ? kNoH264DecoderMessage
+                                                          : kNoHevcDecoderMessage;
+    }
     return false;
+}
+
+bool VideoDecoder::EnsureCodec(nn::proto::CodecType codec, std::string& out_error) {
+    if (codec == codec_ && impl_) return true;
+    if (!device_) {
+        out_error = "解码器尚未初始化，无法切换编码格式";
+        return false;
+    }
+    // Shutdown() tears down COM/MF too; Initialize() starts them again on this same thread.
+    return Initialize(device_.Get(), out_error, codec);
 }
 
 DecodeStatus VideoDecoder::Submit(const uint8_t* annexb, size_t len, bool is_idr,

@@ -58,6 +58,10 @@ public:
     // The picture rectangle for the current backbuffer and the last presented source size.
     RECT PictureRect() const;
 
+    // Diagnostic: reads the centre pixel of the back buffer. The go-to tool when a user reports
+    // a black picture — it distinguishes "nothing was rendered" from "rendered but not visible".
+    bool ReadBackCenter(uint8_t& out_r, uint8_t& out_g, uint8_t& out_b, std::string& out_error);
+
     // Replaces the overlay state; button rects are laid out during the next present.
     void SetOverlay(OverlayState state);
 

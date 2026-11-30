@@ -1,5 +1,6 @@
 #include "video_renderer.hpp"
 #include "layout.hpp"
+#include "log.hpp"
 
 #include <d3d11.h>
 #include <d2d1_1.h>
@@ -330,7 +331,9 @@ bool VideoRenderer::Initialize(HWND hwnd, std::string& out_error) {
     impl->backbuffer_h = static_cast<UINT>(std::max<LONG>(client.bottom - client.top, 1));
     impl->pending_w = impl->backbuffer_w;
     impl->pending_h = impl->backbuffer_h;
-    if (!impl->ApplyPendingResize(out_error)) return false;
+    // Create the views right here: ApplyPendingResize() short-circuits when pending matches the
+    // backbuffer, so relying on it would skip creation forever (blank window).
+    if (!impl->CreateBackbufferViews(out_error)) return false;
 
     impl_ = std::move(impl);
     return true;
@@ -428,6 +431,47 @@ RECT VideoRenderer::PictureRect() const {
     if (!impl_) return RECT{0, 0, 0, 0};
     std::lock_guard<std::mutex> lock(impl_->render_mutex);
     return impl_->picture_rect;
+}
+
+bool VideoRenderer::ReadBackCenter(uint8_t& out_r, uint8_t& out_g, uint8_t& out_b, std::string& out_error) {
+    if (!impl_) {
+        out_error = "渲染器尚未初始化";
+        return false;
+    }
+    Impl& impl = *impl_;
+    std::lock_guard<std::mutex> lock(impl.render_mutex);
+    ComPtr<ID3D11Texture2D> back;
+    HRESULT hr = impl.swapchain->GetBuffer(0, IID_PPV_ARGS(&back));
+    if (FAILED(hr)) {
+        out_error = "无法获取后台缓冲 " + HresultText(hr);
+        return false;
+    }
+    D3D11_TEXTURE2D_DESC desc{};
+    back->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.MiscFlags = 0;
+    ComPtr<ID3D11Texture2D> staging;
+    hr = impl.device->CreateTexture2D(&desc, nullptr, &staging);
+    if (FAILED(hr)) {
+        out_error = "无法创建暂存纹理 " + HresultText(hr);
+        return false;
+    }
+    impl.context->CopyResource(staging.Get(), back.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    hr = impl.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(hr)) {
+        out_error = "无法读取后台缓冲 " + HresultText(hr);
+        return false;
+    }
+    const auto* row = static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(mapped.RowPitch) * (desc.Height / 2);
+    const auto* pixel = row + static_cast<size_t>(desc.Width / 2) * 4; // BGRA
+    out_b = pixel[0];
+    out_g = pixel[1];
+    out_r = pixel[2];
+    impl.context->Unmap(staging.Get(), 0);
+    return true;
 }
 
 void VideoRenderer::SetOverlay(OverlayState state) {

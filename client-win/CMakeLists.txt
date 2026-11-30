@@ -66,16 +66,18 @@ if(MSVC)
     target_compile_options(nnstream-client PRIVATE /W4 /permissive- /utf-8)
 endif()
 
-# video_decoder.cpp is compiled directly into the tests (not via the core library) because it
-# pulls in Direct3D / Media Foundation, which only this test needs.
+# video_decoder.cpp / video_renderer.cpp are compiled directly into the tests (not via the core
+# library) because they pull in Direct3D / Media Foundation, which only these tests need.
 add_executable(nn_client_tests
     tests/test_client.cpp
     src/video_decoder.cpp
+    src/video_renderer.cpp
 )
 target_link_libraries(nn_client_tests PRIVATE
     nnstream_client_core
     ws2_32 ole32 shell32 user32 gdi32
     d3d11 dxgi mfplat mf mfuuid
+    d2d1 dwrite
 )
 if(MSVC)
     target_compile_options(nn_client_tests PRIVATE /W4 /permissive- /utf-8)

@@ -11,9 +11,11 @@
 #include "settings.hpp"
 #include "version.hpp"
 #include "video_decoder.hpp"
+#include "video_renderer.hpp"
 
 #include <windows.h>
 #include <d3d11.h>
+#include <wrl/client.h>
 
 #include <chrono>
 #include <cstdio>
@@ -1340,6 +1342,64 @@ void HotkeysNeedCtrlAndAlt() {
     NN_CHECK(!nn::client::IsFullscreenHotkey(true, true, VK_HOME));
 }
 
+// Renders a solid-grey NV12 frame through the real pipeline (a shown window, real swap chain),
+// then reads the back buffer's centre pixel back. This is the end-to-end guard against
+// "the window shows black" regressions — the swap-chain model bugs (FLIP rotation, BitBlt
+// target mismatch) all surfaced as a black picture with everything else reporting success.
+void RenderedFrameReachesTheBackBuffer() {
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"nnStreamRenderTest";
+    RegisterClassExW(&wc);
+    // Visible on purpose: a hidden window is never composited, and Present to it may be skipped.
+    HWND hwnd = CreateWindowExW(0, L"nnStreamRenderTest", L"t", WS_OVERLAPPEDWINDOW, 0, 0, 640, 480, nullptr,
+                                nullptr, wc.hInstance, nullptr);
+    NN_CHECK(hwnd != nullptr);
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+
+    nn::client::VideoRenderer renderer;
+    std::string err;
+    NN_CHECK_MSG(renderer.Initialize(hwnd, err), err.c_str());
+
+    // Grey NV12 64x64: Y = 200 everywhere, UV = 128 (neutral chroma) → decodes to mid-grey.
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> nv12;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = 64;
+    desc.Height = 64;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_NV12;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_DECODER; // what a decoder MFT output actually carries
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    renderer.device()->QueryInterface(IID_PPV_ARGS(&device));
+    NN_CHECK(device != nullptr);
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
+    device->GetImmediateContext(&context);
+    const UINT row_pitch = 64;
+    std::vector<uint8_t> nv12_data(row_pitch * 64 + row_pitch * 32, 128); // UV plane all neutral
+    for (UINT y = 0; y < 64; ++y) std::memset(nv12_data.data() + y * row_pitch, 200, 64); // Y plane
+    D3D11_SUBRESOURCE_DATA init{nv12_data.data(), static_cast<UINT>(row_pitch), 0};
+    NN_CHECK(SUCCEEDED(device->CreateTexture2D(&desc, &init, &nv12)) && nv12 != nullptr);
+
+    NN_CHECK_MSG(renderer.PresentFrame(nv12.Get(), 64, 64, err), err.c_str());
+    std::this_thread::sleep_for(std::chrono::milliseconds(150)); // let DWM composite the frame
+
+    uint8_t r = 0, g = 0, b = 0;
+    NN_CHECK_MSG(renderer.ReadBackCenter(r, g, b, err), err.c_str());
+    // Grey 200 in limited-range BT.709 maps to roughly 210-220 in full-range RGB. The letterbox
+    // bars are pure black; anything below 60 at the centre means the frame never landed.
+    NN_CHECK_MSG(r > 60 && g > 60 && b > 60,
+                 std::string("centre pixel is ") + std::to_string(static_cast<int>(r)) + "," +
+                     std::to_string(static_cast<int>(g)) + "," + std::to_string(static_cast<int>(b)));
+    NN_CHECK(r < 250 && g < 250 && b < 250); // grey, not blown-out white
+
+    DestroyWindow(hwnd);
+    UnregisterClassW(L"nnStreamRenderTest", wc.hInstance);
+}
+
 void JsonParsesEscapes() {
     const auto v = nn::json::Value::Parse(R"({"k":"a\/b\\c\"d\be\ff\ng\rh\ti\u4e2d\ud83d\ude00"})");
     NN_CHECK(v.has_value());
@@ -1388,6 +1448,7 @@ int main(int argc, char** argv) {
     NN_RUN_TEST(PictureRectLetterboxesMismatchedAspect);
     NN_RUN_TEST(PictureRectUsesNewSourceSize);
     NN_RUN_TEST(PictureRectZeroSize);
+    NN_RUN_TEST(RenderedFrameReachesTheBackBuffer);
     NN_RUN_TEST(JitterBufferWaitsForTarget);
     NN_RUN_TEST(JitterBufferPreservesOrder);
     NN_RUN_TEST(JitterBufferDropsOldestWhenOverflowing);

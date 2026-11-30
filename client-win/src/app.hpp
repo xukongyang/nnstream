@@ -23,7 +23,7 @@ struct LaunchOptions {
     uint16_t width = 1920, height = 1080;   // --width / --height
     uint16_t fps = 30, fec_percent = 10;    // --fps / --fec
     uint32_t bitrate_kbps = 30000;          // --bitrate-mbps (x1000)
-    uint8_t codec = 3;                      // --codec h264|hevc|av1 (nn::proto::CodecType value)
+    uint8_t codec = 1;                      // --codec h264|hevc|av1 (nn::proto::CodecType value)
     std::wstring error;                     // non-empty = an argument was invalid
 };
 

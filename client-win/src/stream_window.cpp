@@ -293,12 +293,7 @@ struct StreamWindow::Impl {
         return ctx;
     }
 
-    bool CursorOnPicture() const {
-        const RECT picture = renderer.PictureRect();
-        POINT cursor{};
-        if (!GetCursorPos(&cursor) || !ScreenToClient(hwnd, &cursor)) return false;
-        return PtInRect(&picture, cursor) != FALSE;
-    }
+
 
     void HandleOverlayClick(LPARAM lparam) {
         // GET_X/Y_LPARAM live in windowsx.h; the two-line conversion is the same thing.
@@ -422,12 +417,8 @@ struct StreamWindow::Impl {
                 }
                 break;
             case WM_SETCURSOR:
-                if (impl && LOWORD(lparam) == HTCLIENT && impl->forwarding && !impl->overlay_visible &&
-                    impl->CursorOnPicture()) {
-                    // The host's cursor is already in the picture; ours would double it.
-                    SetCursor(nullptr);
-                    return TRUE;
-                }
+                // The local cursor stays visible: zero latency and easier to aim than the
+                // remote pointer inside a downscaled 4K picture (ToDesk-style).
                 break;
             case WM_SYSKEYDOWN:
                 if (impl && (GetKeyState(VK_MENU) & 0x8000)) {

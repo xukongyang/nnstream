@@ -95,6 +95,9 @@ public:
 
     bool IsConnected() const { return connected_.load(); }
     const ServerInfo& server_info() const { return server_info_; } // valid once connected
+    // True when the last session ended because the host refused the request (ServerError, e.g.
+    // an unsupported codec): auto-reconnect would just repeat the failure.
+    bool lost_by_host_error() const { return lost_by_host_error_.load(); }
 
     void SendMouseAbs(uint16_t norm_x, uint16_t norm_y);
     void SendMouseButton(uint8_t button, bool pressed); // button: proto::MouseButtonId
@@ -149,6 +152,7 @@ private:
     nn::stats::RollingStats stats_; // guarded by stats_mutex_
     nn::net::VideoDepacketizer depacketizer_{3}; // UDP receive thread only
     std::atomic<uint64_t> last_udp_rx_us_{0}; // liveness: last valid datagram from the host
+    std::atomic<bool> lost_by_host_error_{false}; // set just before a ServerError-driven disconnect
 };
 
 // True for 127.x.x.x addresses and "localhost" (case-insensitive): connecting to the machine

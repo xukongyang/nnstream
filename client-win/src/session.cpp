@@ -281,6 +281,7 @@ ConnectError Session::Connect(const std::string& host, uint16_t control_port, ui
         stats_ = nn::stats::RollingStats{};
     }
     last_udp_rx_us_ = NowMicros();
+    lost_by_host_error_ = false;
     connected_ = true;
     running_ = true;
 
@@ -412,10 +413,12 @@ bool Session::HandleControlMessage(uint16_t msg_type, const std::vector<uint8_t>
         // passthrough here) and DisplayColorInfo (SDR only): read and ignored.
         return false;
     }
-    // The current host never sends ServerError, but the protocol defines it: honour it instead
-    // of sitting on a connection that will not produce anything.
+    // The host is telling us the stream cannot start (e.g. this GPU has no AV1 encoder).
+    // Marking the loss host-error keeps the GUI from auto-reconnecting: the same request would
+    // just fail again.
     std::wstring reason = L"主机报告了错误";
     if (!payload.empty()) reason += L"：" + ToWide(std::string(payload.begin(), payload.end()));
+    lost_by_host_error_ = true;
     OnConnectionLost(reason);
     return true;
 }

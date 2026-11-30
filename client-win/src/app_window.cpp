@@ -251,12 +251,14 @@ struct AppWindow::Impl {
 
         SessionCallbacks callbacks = stream->MakeCallbacks();
         StreamWindow* stream_ptr = stream.get();
-        callbacks.on_disconnected = [this, stream_ptr](std::wstring reason) {
-            session_lost = true; // a loss, not a user hang-up: eligible for auto-reconnect
-            stream_ptr->OnConnectionLost(std::move(reason));
-        };
         session = std::make_unique<Session>();
         Session* session_ptr = session.get();
+        callbacks.on_disconnected = [this, stream_ptr, session_ptr](std::wstring reason) {
+            // A loss reconnects automatically; a host-refused request (ServerError, e.g. an
+            // unsupported codec) would just fail again, so it shows the error instead.
+            session_lost = !session_ptr->lost_by_host_error();
+            stream_ptr->OnConnectionLost(std::move(reason));
+        };
         connect_thread = std::thread([this, session_ptr, callbacks, host = connect_host]() {
             std::wstring message;
             const auto started = std::chrono::steady_clock::now();

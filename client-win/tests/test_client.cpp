@@ -354,6 +354,7 @@ std::string Utf8(const std::wstring& wide) {
 constexpr uint16_t kMsgClientHello = static_cast<uint16_t>(nn::proto::ControlMsgType::ClientHello);
 constexpr uint16_t kMsgStartStream = static_cast<uint16_t>(nn::proto::ControlMsgType::StartStream);
 constexpr uint16_t kMsgStopStream = static_cast<uint16_t>(nn::proto::ControlMsgType::StopStream);
+constexpr uint16_t kMsgMediaPacket = static_cast<uint16_t>(nn::proto::ControlMsgType::MediaPacket);
 constexpr uint8_t kUdpKeyEvent = static_cast<uint8_t>(nn::proto::UdpPacketType::KeyEvent);
 constexpr uint8_t kUdpMouseMoveAbs = static_cast<uint8_t>(nn::proto::UdpPacketType::MouseMoveAbs);
 constexpr uint8_t kUdpMouseButton = static_cast<uint8_t>(nn::proto::UdpPacketType::MouseButton);
@@ -579,6 +580,8 @@ void DisconnectSendsStopStream() {
     NN_CHECK(!session.IsConnected());
 }
 
+// ---- TCP media mode (ControlMsgType::MediaPacket over the control connection) ----
+
 void LoopbackHostDetection() {
     for (const char* loopback : {"127.0.0.1", "127.5.6.7", "LOCALHOST", "localhost", "LocalHost"}) {
         NN_CHECK_MSG(nn::client::IsLoopbackHost(loopback), loopback);
@@ -783,6 +786,95 @@ std::vector<uint8_t> MakeFrameBytes(size_t size) {
     std::vector<uint8_t> data(size);
     for (size_t i = 0; i < size; ++i) data[i] = static_cast<uint8_t>(i * 7 + 3);
     return data;
+}
+
+void TcpMediaNegotiatesWhenRequested() {
+    nn::test::FakeHost host;
+    NN_CHECK(host.Start("normal"));
+    nn::client::Session session;
+    nn::client::SessionConfig cfg{};
+    cfg.use_tcp_media = true;
+    std::wstring message;
+    const auto err = session.Connect("127.0.0.1", host.control_port(), host.media_port(), cfg, {}, message);
+    NN_CHECK_MSG(err == nn::client::ConnectError::kNone, Utf8(message));
+    NN_CHECK(session.server_info().tcp_media);
+    // Ping/Pong flow over TCP media too, so the RTT stays live in this mode.
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    NN_CHECK(session.StatsSnapshot().rtt_ms > 0.0);
+    session.Disconnect();
+    NN_CHECK(host.WaitControl(kMsgStopStream, nullptr, 2000));
+}
+
+void TcpMediaRejectedWhenHostLacksSupport() {
+    nn::test::FakeHost host;
+    NN_CHECK(host.Start("legacy")); // echoes no TCP-media capability
+    nn::client::Session session;
+    nn::client::SessionConfig cfg{};
+    cfg.use_tcp_media = true;
+    std::wstring message;
+    const auto err = session.Connect("127.0.0.1", host.control_port(), host.media_port(), cfg, {}, message);
+    NN_CHECK(err == nn::client::ConnectError::kTcpMediaUnsupported);
+    NN_CHECK(!session.IsConnected());
+    NN_CHECK(message.find(L"TCP") != std::wstring::npos);
+}
+
+void KeyTravelsOverTcpMedia() {
+    nn::test::FakeHost host;
+    NN_CHECK(host.Start("normal"));
+    nn::client::Session session;
+    CallbackLog log;
+    nn::client::SessionConfig cfg{};
+    cfg.use_tcp_media = true;
+    std::wstring message;
+    const auto err =
+        session.Connect("127.0.0.1", host.control_port(), host.media_port(), cfg, MakeCallbacks(log), message);
+    NN_CHECK_MSG(err == nn::client::ConnectError::kNone, Utf8(message));
+
+    session.SendKey(0x1E, 'A', true, false);
+    // Ping packets also travel as MediaPackets (transport noise): skip them until the key shows.
+    std::vector<uint8_t> payload;
+    bool got_key = false;
+    nn::proto::KeyEventPacket key{};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!got_key) {
+        if (std::chrono::steady_clock::now() >= deadline) break;
+        if (!host.WaitControl(kMsgMediaPacket, &payload, 500)) continue;
+        if (payload.size() != sizeof(nn::proto::UdpHeader) + sizeof(nn::proto::KeyEventPacket)) continue;
+        const auto* uh = reinterpret_cast<const nn::proto::UdpHeader*>(payload.data());
+        if (uh->magic != nn::proto::kMagic || uh->packet_type != kUdpKeyEvent) continue;
+        std::memcpy(&key, payload.data() + sizeof(nn::proto::UdpHeader), sizeof(key));
+        got_key = true;
+    }
+    NN_CHECK_MSG(got_key, "no KeyEvent MediaPacket within 2 s");
+    NN_CHECK(key.scancode == 0x1E && key.vk_code == 'A' && key.pressed == 1);
+}
+
+void VideoShardArrivesOverTcpMedia() {
+    nn::test::FakeHost host;
+    NN_CHECK(host.Start("normal"));
+    nn::client::Session session;
+    CallbackLog log;
+    nn::client::SessionConfig cfg{};
+    cfg.use_tcp_media = true;
+    std::wstring message;
+    const auto err =
+        session.Connect("127.0.0.1", host.control_port(), host.media_port(), cfg, MakeCallbacks(log), message);
+    NN_CHECK_MSG(err == nn::client::ConnectError::kNone, Utf8(message));
+    NN_CHECK(host.WaitControl(kMsgStartStream, nullptr, 2000));
+
+    const std::vector<uint8_t> frame_data = MakeFrameBytes(4000);
+    nn::net::VideoPacketizer packetizer;
+    const auto packets = packetizer.Packetize(9, frame_data.data(), frame_data.size(), 777, nn::proto::kVideoFlagIdr,
+                                              nn::proto::CodecType::Hevc8Bit, 0, 20000, 30, 0);
+    for (const auto& datagram : packets.datagrams) {
+        NN_CHECK(host.SendMediaToClient(datagram.bytes.data(), datagram.bytes.size()));
+    }
+
+    NN_CHECK(WaitFor(log, [&] { return !log.video.empty(); }, 2000));
+    NN_CHECK(log.video.size() == 1);
+    NN_CHECK(log.video[0].frame_id == 9);
+    NN_CHECK(log.video[0].data == frame_data);
+    session.Disconnect();
 }
 
 // One AudioFrame datagram carrying `frames` stereo PCM16 samples; sample i of a channel is i - 240.
@@ -1442,6 +1534,10 @@ int main(int argc, char** argv) {
     NN_RUN_TEST(DisconnectIsPromptOnceTrafficHasFlowed);
     NN_RUN_TEST(LoopbackHostDetection);
     NN_RUN_TEST(ConnectErrorTextCoversAllValues);
+    NN_RUN_TEST(TcpMediaNegotiatesWhenRequested);
+    NN_RUN_TEST(TcpMediaRejectedWhenHostLacksSupport);
+    NN_RUN_TEST(KeyTravelsOverTcpMedia);
+    NN_RUN_TEST(VideoShardArrivesOverTcpMedia);
     NN_RUN_TEST(ManualUnlockHostViaKeys); // manual tool: prints [SKIP] unless enabled via env
     NN_RUN_TEST(ManualProbeLockState); // manual tool: types nothing, safe any time
     NN_RUN_TEST(PictureRectFillsMatchingAspect);

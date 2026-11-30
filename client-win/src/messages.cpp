@@ -22,6 +22,8 @@ std::wstring ConnectErrorText(ConnectError error, const std::wstring& host, cons
             return L"协议版本不匹配，请把主机和客户端更新到同一版本";
         case ConnectError::kClosedByHost:
             return L"主机已关闭连接";
+        case ConnectError::kTcpMediaUnsupported:
+            return L"主机版本不支持 TCP 媒体模式，请更新主机（重新构建安装）后再试";
     }
     return std::wstring();
 }

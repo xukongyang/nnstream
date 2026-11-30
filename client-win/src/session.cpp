@@ -213,6 +213,9 @@ ConnectError Session::Connect(const std::string& host, uint16_t control_port, ui
     hello.client_udp_port = local_udp_port; // host byte order, exactly as the host reads it
     static constexpr char kClientName[] = "nnStream-Windows";
     std::memcpy(hello.client_name, kClientName, sizeof(kClientName)); // includes the NUL; rest stays zero
+    // Announce the TCP-media ability: an old host ignores the bit and answers without it, which
+    // is how the fallback to UDP keeps working.
+    if (cfg.use_tcp_media) hello.capabilities |= proto::kClientCapTcpMedia;
     if (!SendControl(proto::ControlMsgType::ClientHello, &hello, sizeof(hello))) {
         CloseSockets();
         return fail(ConnectError::kConnectFailed, L"发送握手请求失败");
@@ -240,6 +243,12 @@ ConnectError Session::Connect(const std::string& host, uint16_t control_port, ui
         CloseSockets();
         return fail(ConnectError::kVersionMismatch, L"");
     }
+    const bool host_supports_tcp_media =
+        (server_hello.capabilities & proto::kServerCapTcpMedia) != 0;
+    if (cfg.use_tcp_media && !host_supports_tcp_media) {
+        CloseSockets();
+        return fail(ConnectError::kTcpMediaUnsupported, L"");
+    }
 
     // Handshake done. The receive loop now polls with a short timeout instead of blocking
     // forever: on Windows shutdown() does not wake a recv() that is already blocked while the
@@ -256,6 +265,8 @@ ConnectError Session::Connect(const std::string& host, uint16_t control_port, ui
                                  strnlen(server_hello.gpu_name, sizeof(server_hello.gpu_name)));
     server_info_.has_virtual_display_driver = server_hello.has_virtual_display_driver != 0;
     server_info_.has_vigem_driver = server_hello.has_vigem_driver != 0;
+    use_tcp_ = cfg.use_tcp_media && host_supports_tcp_media;
+    server_info_.tcp_media = use_tcp_.load();
     callbacks_ = std::move(callbacks);
     depacketizer_.Reset();
     {
@@ -362,6 +373,12 @@ void Session::TcpRecvLoop() {
             const std::vector<uint8_t> payload(rx.begin() + sizeof(header),
                                                rx.begin() + sizeof(header) + header.payload_len);
             rx.erase(rx.begin(), rx.begin() + sizeof(header) + header.payload_len);
+            // TCP media: the payload is a whole legacy UDP datagram; feed it through the same
+            // decoder the UDP loop uses, so video/audio/ping handling stays in one place.
+            if (static_cast<proto::ControlMsgType>(header.msg_type) == proto::ControlMsgType::MediaPacket) {
+                HandleUdpDatagram(payload.data(), payload.size());
+                continue;
+            }
             if (HandleControlMessage(header.msg_type, payload)) return;
         }
     }
@@ -522,6 +539,11 @@ void Session::SendUdp(proto::UdpPacketType type, const void* payload, uint16_t l
     header.payload_len = len;
     std::memcpy(buf, &header, sizeof(header));
     if (len > 0 && payload != nullptr) std::memcpy(buf + sizeof(header), payload, len);
+    if (use_tcp_.load()) {
+        // TCP media: the whole legacy datagram travels as one MediaPacket control message.
+        SendControl(proto::ControlMsgType::MediaPacket, buf, static_cast<uint32_t>(sizeof(header) + len));
+        return;
+    }
     // Best effort: the socket is non-blocking, so a full send buffer drops the datagram rather
     // than stalling the caller. Input is "latest state wins", so a drop is harmless.
     sendto(udp_, reinterpret_cast<const char*>(buf), static_cast<int>(sizeof(header) + len), 0,

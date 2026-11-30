@@ -22,6 +22,10 @@ struct SessionConfig {
     uint32_t bitrate_kbps = 30000;
     bool use_virtual_display = false; // true → kConfigUseVirtualDisplay | kConfigExclusiveVirtualDisplay
     bool audio_enabled = true;
+    // Run video/audio/input over the TCP control connection (ControlMsgType::MediaPacket)
+    // instead of the UDP media port — for links that cannot carry UDP, e.g. an SSH tunnel.
+    // Requires a host that announces kServerCapTcpMedia; otherwise Connect fails.
+    bool use_tcp_media = false;
 };
 
 // Facts from the host's ServerHello. Valid after a successful Connect().
@@ -30,6 +34,7 @@ struct ServerInfo {
     std::string gpu_name;
     bool has_virtual_display_driver = false;
     bool has_vigem_driver = false;
+    bool tcp_media = false; // TCP media was negotiated and is in use for this connection
 };
 
 enum class ConnectError {
@@ -40,6 +45,7 @@ enum class ConnectError {
     kHandshakeTimeout,
     kVersionMismatch,
     kClosedByHost,
+    kTcpMediaUnsupported,
 };
 
 // One reassembled encoded frame, exactly as the host produced it.
@@ -102,8 +108,7 @@ public:
 
 private:
     bool SendControl(proto::ControlMsgType type, const void* payload, uint32_t len);
-    void SendUdp(proto::UdpPacketType type, const void* payload, uint16_t len);
-    void CloseSockets();
+    void SendUdp(proto::UdpPacketType type, const void* payload, uint16_t len);    void CloseSockets();
     void JoinThreads();
     void TcpRecvLoop();
     void UdpRecvLoop();
@@ -113,6 +118,7 @@ private:
     void OnConnectionLost(const std::wstring& reason);
 
     std::atomic<bool> running_{false};
+    std::atomic<bool> use_tcp_{false}; // media travels inside the TCP control connection
     std::atomic<bool> connected_{false};
     SOCKET tcp_ = INVALID_SOCKET;
     SOCKET udp_ = INVALID_SOCKET;

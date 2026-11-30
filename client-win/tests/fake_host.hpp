@@ -17,10 +17,12 @@
 #include <thread>
 #include <vector>
 
-// Test-only stand-in for nnStream Host, bound to loopback ephemeral ports so tests never touch
-// the real host service and never collide with each other. Serves a single client per Start().
 namespace nn::test {
 
+constexpr uint16_t kMsgMediaPacket = static_cast<uint16_t>(nn::proto::ControlMsgType::MediaPacket);
+
+// Test-only stand-in for nnStream Host, bound to loopback ephemeral ports so tests never touch
+// the real host service and never collide with each other. Serves a single client per Start().
 class FakeHost {
 public:
     FakeHost() {
@@ -132,6 +134,12 @@ public:
         header.payload_len = static_cast<uint32_t>(len);
         return SendControlBytes(&header, sizeof(header)) &&
                (len == 0 || SendControlBytes(payload, len));
+    }
+
+    // TCP media: sends a whole legacy UDP datagram (UdpHeader + body) to the client wrapped in
+    // a MediaPacket control message — what a TCP-media host does for every video shard.
+    bool SendMediaToClient(const void* data, size_t len) {
+        return SendControlMessage(kMsgMediaPacket, data, len);
     }
 
     void Stop() {
@@ -280,6 +288,12 @@ private:
             reply.server_udp_port = media_port_;
             reply.has_virtual_display_driver = 1;
             CopyToFixedField(reply.gpu_name, "FakeGPU");
+            // A modern host echoes the TCP-media capability when the client offered it; a
+            // "legacy" host never does, which is how the client's fallback path gets exercised.
+            if (behavior_ != "legacy" && (hello.capabilities & proto::kClientCapTcpMedia) != 0) {
+                reply.capabilities |= proto::kServerCapTcpMedia;
+                tcp_media_agreed_ = true;
+            }
 
             proto::ControlHeader header{};
             header.magic = proto::kMagic;
@@ -291,6 +305,36 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             client_udp_port_ = hello.client_udp_port;
             cv_.notify_all();
+        }
+
+        // TCP media: a MediaPacket carries one whole legacy UDP datagram. Feed its body through
+        // the same handling as the UDP loop (queues for tests, Pong answered over TCP when the
+        // behaviour does that), so client code paths stay identical. Answered pings stop here —
+        // they are transport noise, not something a test waits for.
+        if (msg_type == kMsgMediaPacket && payload.size() >= sizeof(proto::UdpHeader)) {
+            proto::UdpHeader uh{};
+            std::memcpy(&uh, payload.data(), sizeof(uh));
+            if (uh.magic == proto::kMagic) {
+                const size_t body_len = payload.size() - sizeof(uh);
+                const auto* body = payload.data() + sizeof(uh);
+                bool answered = false;
+                if (tcp_media_agreed_ && uh.packet_type == static_cast<uint8_t>(proto::UdpPacketType::Ping) &&
+                    body_len == sizeof(proto::PingPacket)) {
+                    std::vector<uint8_t> pong(sizeof(proto::UdpHeader) + sizeof(proto::PingPacket));
+                    proto::UdpHeader ph = uh;
+                    ph.packet_type = static_cast<uint8_t>(proto::UdpPacketType::Pong);
+                    std::memcpy(pong.data(), &ph, sizeof(ph));
+                    std::memcpy(pong.data() + sizeof(ph), body, sizeof(proto::PingPacket));
+                    SendControlMessage(kMsgMediaPacket, pong.data(), pong.size());
+                    answered = true;
+                }
+                if (!answered) {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    queue_udp_.emplace_back(uh.packet_type,
+                                            std::vector<uint8_t>(body, body + body_len));
+                    cv_.notify_all();
+                }
+            }
         }
 
         {
@@ -350,6 +394,7 @@ private:
     uint16_t control_port_ = 0;
     uint16_t media_port_ = 0;
     std::atomic<bool> running_{false};
+    bool tcp_media_agreed_ = false; // ClientHello offered the TCP-media capability and echoed
 
     mutable std::mutex mutex_; // mutable: the const accessors read state under it
     std::condition_variable cv_;

@@ -645,7 +645,7 @@ int RunDirect(HINSTANCE inst, const LaunchOptions& opt) {
     SessionCallbacks callbacks = window.MakeCallbacks();
     callbacks.on_disconnected = [&window](std::wstring reason) { window.OnConnectionLost(std::move(reason)); };
     const ConnectError connect_error =
-        session.Connect(opt.host, proto::kDefaultControlPort, proto::kDefaultMediaPort, cfg, callbacks, message);
+        session.Connect(opt.host, opt.control_port, proto::kDefaultMediaPort, cfg, callbacks, message);
     if (connect_error != ConnectError::kNone) {
         std::fwprintf(stderr, L"ERROR: %ls\n", message.c_str());
         return 2;

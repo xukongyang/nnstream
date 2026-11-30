@@ -185,7 +185,7 @@ int RunHeadless(const LaunchOptions& opt) {
     std::wstring message;
     const Clock::time_point connect_begin = Clock::now();
     const ConnectError connect_error =
-        session.Connect(opt.host, proto::kDefaultControlPort, proto::kDefaultMediaPort, cfg, callbacks, message);
+        session.Connect(opt.host, opt.control_port, proto::kDefaultMediaPort, cfg, callbacks, message);
     const auto connect_ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - connect_begin).count();
     if (connect_error != ConnectError::kNone) {
         std::printf("ERROR: %s\n", Utf8(message).c_str());

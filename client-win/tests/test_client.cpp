@@ -85,7 +85,7 @@ bool Contains(const std::wstring& text, const wchar_t* needle) {
 }
 
 void VersionLineIsVersioned() {
-    NN_CHECK(nn::client::VersionLine() == "nnStream Client 0.2.1");
+    NN_CHECK(nn::client::VersionLine() == "nnStream Client 0.2.2");
     NN_CHECK(nn::client::VersionLine() == std::string("nnStream Client ") + nn::client::kClientVersion);
 }
 
@@ -106,6 +106,7 @@ void ParseCommandLineAcceptsAllFlags() {
     NN_CHECK(opt.width == 2560);
     NN_CHECK(opt.height == 1440);
     NN_CHECK(opt.keep_active);
+    NN_CHECK(opt.control_port == 48990); // --port not given: the default
     // Flags that were not given keep their defaults.
     NN_CHECK(!opt.no_input);
 }
@@ -133,6 +134,17 @@ void ParseCommandLineRejectsBadFlags() {
         const LaunchOptions opt = nn::client::ParseCommandLine(args.argc(), args.argv());
         NN_CHECK(Contains(opt.error, L"--width"));
     }
+}
+
+void ParseCommandLineAcceptsPort() {
+    Args args{L"--connect", L"127.0.0.1", L"--port", L"48999", L"--tcp-media"};
+    const LaunchOptions opt = nn::client::ParseCommandLine(args.argc(), args.argv());
+    NN_CHECK(opt.error.empty());
+    NN_CHECK(opt.control_port == 48999);
+    NN_CHECK(opt.use_tcp_media);
+    // A port that overflows uint16 is rejected up front instead of wrapping.
+    Args bad{L"--connect", L"127.0.0.1", L"--port", L"70000"};
+    NN_CHECK(!nn::client::ParseCommandLine(bad.argc(), bad.argv()).error.empty());
 }
 
 void ParseCommandLineDefaultsToGui() {
@@ -1573,6 +1585,7 @@ int main(int argc, char** argv) {
     NN_RUN_TEST(VersionLineIsVersioned);
     NN_RUN_TEST(ParseCommandLineAcceptsAllFlags);
     NN_RUN_TEST(ParseCommandLineRejectsBadFlags);
+    NN_RUN_TEST(ParseCommandLineAcceptsPort);
     NN_RUN_TEST(ParseCommandLineDefaultsToGui);
     NN_RUN_TEST(ParseCommandLineDirectMode);
     std::cout << "All nnStream client tests passed!\n";

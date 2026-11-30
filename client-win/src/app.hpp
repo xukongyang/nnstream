@@ -13,6 +13,7 @@ struct LaunchOptions {
     enum class Mode { kVersion, kHeadless, kDirect, kGui };
     Mode mode = Mode::kGui;                 // --version / --headless / --connect <addr> / default
     std::string host;                       // --host <addr> (headless) or --connect <addr>
+    uint16_t control_port = 48990;           // --port N (e.g. the local end of an SSH tunnel)
     int seconds = 5;                        // --seconds N (headless run length)
     bool no_input = false;                  // --no-input
     bool use_tcp_media = false;             // --tcp-media: media inside the TCP control connection (SSH tunnels etc.)

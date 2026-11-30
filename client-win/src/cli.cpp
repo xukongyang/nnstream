@@ -56,6 +56,15 @@ LaunchOptions ParseCommandLine(int argc, wchar_t** argv) {
             opt.mode = LaunchOptions::Mode::kHeadless;
         } else if (key == L"--no-input") {
             opt.no_input = true;
+        } else if (key == L"--port") {
+            unsigned long long value = 0;
+            bool ok = (i + 1 < argc) && ParseUnsigned(argv[i + 1], value);
+            ++i;
+            if (ok) ok = FitAssign(value, opt.control_port);
+            if (!ok) {
+                opt.error = L"无效的参数: " + key;
+                return opt;
+            }
         } else if (key == L"--tcp-media") {
             opt.use_tcp_media = true;
         } else if (key == L"--vdd") {

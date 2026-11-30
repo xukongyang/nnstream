@@ -267,6 +267,13 @@ ConnectError Session::Connect(const std::string& host, uint16_t control_port, ui
     server_info_.has_vigem_driver = server_hello.has_vigem_driver != 0;
     use_tcp_ = cfg.use_tcp_media && host_supports_tcp_media;
     server_info_.tcp_media = use_tcp_.load();
+    // Adaptive bitrate: start at the user's setting and never adapt past it.
+    session_cfg_ = cfg;
+    bitrate_ceiling_kbps_ = cfg.bitrate_kbps;
+    current_bitrate_kbps_ = cfg.bitrate_kbps;
+    adapt_last_dropped_ = 0;
+    adapt_stable_checks_ = 0;
+    adapt_tick_ = 0;
     callbacks_ = std::move(callbacks);
     depacketizer_.Reset();
     {
@@ -509,6 +516,12 @@ void Session::PingLoop() {
         ping.client_send_ts_us = NowMicros();
         SendUdp(proto::UdpPacketType::Ping, &ping, sizeof(ping));
 
+        // Adapt once every 2 s (4 ping ticks): slow enough to ignore transient jitter.
+        if (++adapt_tick_ >= 4) {
+            adapt_tick_ = 0;
+            AdaptBitrate();
+        }
+
         // Liveness. A lost host never closes the TCP connection, so without this check the
         // client would sit on a frozen picture forever.
         const uint64_t silence_us = NowMicros() - last_udp_rx_us_.load();
@@ -516,6 +529,34 @@ void Session::PingLoop() {
             OnConnectionLost(L"主机已无响应，网络可能已断开");
             return;
         }
+    }
+}
+
+void Session::AdaptBitrate() {
+    // The user's setting is the ceiling; nothing to do when the link is already at the floor.
+    if (bitrate_ceiling_kbps_ == 0) return;
+    constexpr uint32_t kFloorKbps = 10000;
+
+    const auto snapshot = StatsSnapshot();
+    uint32_t target = current_bitrate_kbps_;
+    if (snapshot.dropped_frames > adapt_last_dropped_) {
+        // Frames arrived too late to be assembled — the link cannot carry the current rate.
+        // Step down hard; recovery is deliberately slower than the fall.
+        target = target > kFloorKbps ? std::max(kFloorKbps, target - target / 7) : kFloorKbps;
+        adapt_stable_checks_ = 0;
+    } else if (current_bitrate_kbps_ < bitrate_ceiling_kbps_ && ++adapt_stable_checks_ >= 3) {
+        // ~6 s without drops: creep back up 10% at a time.
+        target = std::min(bitrate_ceiling_kbps_, current_bitrate_kbps_ + current_bitrate_kbps_ / 10);
+        adapt_stable_checks_ = 0;
+    }
+    adapt_last_dropped_ = snapshot.dropped_frames;
+
+    if (target != current_bitrate_kbps_) {
+        current_bitrate_kbps_ = target;
+        proto::StreamConfig stream = ToProtoConfig(session_cfg_);
+        stream.bitrate_kbps = target;
+        SendControl(proto::ControlMsgType::UpdateConfig, &stream, sizeof(stream));
+        AppendLog("adaptive bitrate -> " + std::to_string(target) + " kbps");
     }
 }
 

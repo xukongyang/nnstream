@@ -113,6 +113,7 @@ private:
     void TcpRecvLoop();
     void UdpRecvLoop();
     void PingLoop();
+    void AdaptBitrate();
     void HandleUdpDatagram(const uint8_t* data, size_t len);
     bool HandleControlMessage(uint16_t msg_type, const std::vector<uint8_t>& payload); // true = drop the link
     void OnConnectionLost(const std::wstring& reason);
@@ -131,6 +132,15 @@ private:
     std::thread tcp_thread_;
     std::thread udp_thread_;
     std::thread ping_thread_;
+
+    // Adaptive bitrate. The user's setting is the ceiling; late frames (dropped by the
+    // depacketizer) step it down, a clean stretch steps it back up. Ping thread only.
+    SessionConfig session_cfg_;                    // the Connect() config, for UpdateConfig copies
+    uint32_t bitrate_ceiling_kbps_ = 0;
+    uint32_t current_bitrate_kbps_ = 0;
+    uint64_t adapt_last_dropped_ = 0;
+    int adapt_stable_checks_ = 0;
+    int adapt_tick_ = 0;
 
     mutable std::mutex stats_mutex_;
     nn::stats::RollingStats stats_; // guarded by stats_mutex_

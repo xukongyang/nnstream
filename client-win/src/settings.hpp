@@ -17,7 +17,7 @@ struct Settings {
     std::vector<std::string> recent_hosts;     // most recent first, deduplicated, at most kMaxRecentHosts
     DisplayMode display_mode = DisplayMode::kPhysicalPrimary;
     uint16_t width = 1920, height = 1080;      // only used with DisplayMode::kVirtualDisplay
-    uint16_t fps = 60, fec_percent = 10;
+    uint16_t fps = 30, fec_percent = 10;
     uint32_t bitrate_kbps = 30000;
     bool audio_enabled = true;
     bool tcp_media = true;                   // media inside the TCP control connection (SSH tunnels etc.);

@@ -152,7 +152,7 @@ void ParseCommandLineDefaultsToGui() {
     const LaunchOptions opt = nn::client::ParseCommandLine(args.argc(), args.argv());
     NN_CHECK(opt.error.empty());
     NN_CHECK(opt.mode == LaunchOptions::Mode::kGui);
-    NN_CHECK(opt.fps == 60 && opt.bitrate_kbps == 30000 && opt.fec_percent == 10);
+    NN_CHECK(opt.fps == 30 && opt.bitrate_kbps == 30000 && opt.fec_percent == 10);
     NN_CHECK(opt.audio_enabled && !opt.use_virtual_display);
 }
 
@@ -244,7 +244,7 @@ void WriteText(const std::filesystem::path& path, std::string_view text) {
 
 bool IsDefault(const nn::client::Settings& s) {
     return s.host.empty() && s.recent_hosts.empty() && s.display_mode == nn::client::DisplayMode::kPhysicalPrimary &&
-           s.width == 1920 && s.height == 1080 && s.fps == 60 && s.fec_percent == 10 && s.bitrate_kbps == 30000 &&
+           s.width == 1920 && s.height == 1080 && s.fps == 30 && s.fec_percent == 10 && s.bitrate_kbps == 30000 &&
            s.audio_enabled && s.tcp_media;
 }
 
@@ -292,7 +292,7 @@ void SettingsLoadFallsBackToDefaults() {
     WriteText(path,
               R"({"fps":45,"bitrate_kbps":4000,"width":1234,"height":567,"fec_percent":7,"display_mode":"weird","host":"kept"})");
     const auto bad = nn::client::LoadSettings(path);
-    NN_CHECK(bad.fps == 60 && bad.bitrate_kbps == 30000 && bad.fec_percent == 10);
+    NN_CHECK(bad.fps == 30 && bad.bitrate_kbps == 30000 && bad.fec_percent == 10);
     NN_CHECK(bad.width == 1920 && bad.height == 1080);
     NN_CHECK(bad.display_mode == nn::client::DisplayMode::kPhysicalPrimary);
     NN_CHECK(bad.host == "kept");
@@ -309,7 +309,7 @@ void SettingsLoadFallsBackToDefaults() {
     // Right number, wrong type.
     WriteText(path, R"({"fps":"120","audio_enabled":"yes"})");
     const auto typed = nn::client::LoadSettings(path);
-    NN_CHECK(typed.fps == 60 && typed.audio_enabled);
+    NN_CHECK(typed.fps == 30 && typed.audio_enabled);
 
     // The bitrate bounds themselves are accepted.
     WriteText(path, R"({"bitrate_kbps":10000})");

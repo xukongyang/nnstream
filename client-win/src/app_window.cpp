@@ -117,6 +117,13 @@ struct AppWindow::Impl {
         if (!virtual_mode) SetWindowTextW(combo, L"跟随主机显示器");
     }
 
+    // The host drops FEC parity on the TCP media path (TCP retransmits anyway), so the selector
+    // is only meaningful for plain UDP; grey it out while TCP media is ticked.
+    void UpdateFecEnabled() {
+        const bool tcp_media = IsDlgButtonChecked(hwnd, IDC_TCP_MEDIA_CHECK) == BST_CHECKED;
+        EnableWindow(GetDlgItem(hwnd, IDC_FEC_COMBO), tcp_media ? FALSE : TRUE);
+    }
+
     void PopulateFromSettings() {
         const HWND host_combo = GetDlgItem(hwnd, IDC_HOST_COMBO);
         SetWindowTextW(host_combo, Utf8ToWide(settings.host).c_str());
@@ -157,6 +164,7 @@ struct AppWindow::Impl {
         CheckDlgButton(hwnd, IDC_AUDIO_CHECK, settings.audio_enabled ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hwnd, IDC_TCP_MEDIA_CHECK, settings.tcp_media ? BST_CHECKED : BST_UNCHECKED);
         UpdateResolutionEnabled();
+        UpdateFecEnabled();
     }
 
     // Collects everything the dialog says into a SessionConfig. false = invalid input; the
@@ -324,6 +332,10 @@ struct AppWindow::Impl {
                     if ((LOWORD(wparam) == IDC_MODE_PHYSICAL || LOWORD(wparam) == IDC_MODE_VDD) &&
                         HIWORD(wparam) == BN_CLICKED) {
                         impl->UpdateResolutionEnabled();
+                        return TRUE;
+                    }
+                    if (LOWORD(wparam) == IDC_TCP_MEDIA_CHECK && HIWORD(wparam) == BN_CLICKED) {
+                        impl->UpdateFecEnabled();
                         return TRUE;
                     }
                 }

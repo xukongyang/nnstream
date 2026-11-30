@@ -21,7 +21,7 @@ struct LaunchOptions {
     bool audio_enabled = true;              // --no-audio
     bool keep_active = false;               // --keep-active (headless: poke the remote desktop so it keeps sending frames)
     uint16_t width = 1920, height = 1080;   // --width / --height
-    uint16_t fps = 60, fec_percent = 10;    // --fps / --fec
+    uint16_t fps = 30, fec_percent = 10;    // --fps / --fec
     uint32_t bitrate_kbps = 30000;          // --bitrate-mbps (x1000)
     std::wstring error;                     // non-empty = an argument was invalid
 };

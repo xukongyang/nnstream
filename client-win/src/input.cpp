@@ -133,6 +133,8 @@ int InputSource::HandleRawInput(LPARAM lparam, const InputContext& ctx, HeldKeys
         AppendLog(size > 0 ? "first raw input event seen" : "first raw input size query failed");
     }
     static thread_local std::vector<BYTE> buffer;
+    buffer.resize(size); // the size query above only returns a number: without this, the first
+                         // event would hand the OS an empty buffer and crash the process
     UINT retry = 0;
     for (;;) {
         if (GetRawInputData(handle, RID_INPUT, buffer.data(), &size, sizeof(RAWINPUTHEADER)) != static_cast<UINT>(-1)) {

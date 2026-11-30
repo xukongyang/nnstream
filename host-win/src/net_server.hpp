@@ -47,6 +47,8 @@ public:
     bool SendDisplayColorInfo(const nn::proto::DisplayColorInfo& info);
 
     bool HasConnectedClient() const { return client_connected_.load(); }
+    // True when the negotiated transport carries media inside the TCP control connection.
+    bool tcp_media() const { return tcp_media_; }
     std::string ConnectedClientIp() const;
     // Queries the Windows outgoing network interface MTU for the currently connected client.
     // Returns 1500 if unavailable.

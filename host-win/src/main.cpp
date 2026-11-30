@@ -369,6 +369,11 @@ private:
         std::deque<SendJob> send_queue;
         std::atomic<bool> sender_running{true};
 
+        // Set before the sender thread starts, i.e. after the handshake: TCP media is a reliable
+        // in-order stream, so RS parity shreds cost ~10% of the bandwidth for nothing and the
+        // paced busy-wait only delays writes the socket would absorb anyway.
+        const bool tcp_media = server_.tcp_media();
+
         std::thread sender_thread([&, max_shard_payload]() {
             DWORD send_task_idx = 0;
             HANDLE send_mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &send_task_idx);
@@ -395,7 +400,7 @@ private:
                     job.encoded.capture_ts_us,
                     flags,
                     job.encoded.is_hdr ? nn::proto::CodecType::Hevc10BitHdr : nn::proto::CodecType::Hevc8Bit,
-                    job.cfg.fec_percent,
+                    tcp_media ? 0 : job.cfg.fec_percent,
                     job.cfg.bitrate_kbps,
                     job.cfg.fps,
                     job.host_encode_10us,
@@ -404,7 +409,7 @@ private:
                 for (size_t i = 0; i < packetized.datagrams.size() && sender_running.load(); ++i) {
                     server_.SendUdpToClient(packetized.datagrams[i].bytes.data(),
                                             packetized.datagrams[i].bytes.size());
-                    if (packetized.pacing_interval_us > 0 && i + 1 < packetized.datagrams.size()) {
+                    if (!tcp_media && packetized.pacing_interval_us > 0 && i + 1 < packetized.datagrams.size()) {
                         BusyWaitMicros(packetized.pacing_interval_us);
                     }
                 }

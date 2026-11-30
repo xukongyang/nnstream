@@ -249,43 +249,37 @@ bool VideoRenderer::Initialize(HWND hwnd, std::string& out_error) {
         ComPtr<IDXGIAdapter> adapter;
         hr = dxgi_device->GetAdapter(&adapter);
         if (SUCCEEDED(hr)) {
-            ComPtr<IDXGIFactory2> factory;
-            adapter->GetParent(IID_PPV_ARGS(&factory));
-            if (factory) {
-                DXGI_SWAP_CHAIN_DESC1 desc{};
-                desc.Width = 0; // follow the window client size until told otherwise
-                desc.Height = 0;
-                desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            // The legacy factory/CreateSwapChain pair is required for the BitBlt model:
+            // CreateSwapChainForHwnd only accepts the flip effects.
+            ComPtr<IDXGIFactory> factory;
+            hr = adapter->GetParent(IID_PPV_ARGS(&factory));
+            if (SUCCEEDED(hr)) {
+                RECT client{};
+                GetClientRect(hwnd, &client);
+                DXGI_SWAP_CHAIN_DESC desc{};
+                desc.BufferDesc.Width = static_cast<UINT>(std::max<LONG>(client.right - client.left, 1));
+                desc.BufferDesc.Height = static_cast<UINT>(std::max<LONG>(client.bottom - client.top, 1));
+                desc.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                desc.BufferDesc.RefreshRate.Numerator = 60;
+                desc.BufferDesc.RefreshRate.Denominator = 1;
                 desc.SampleDesc.Count = 1;
                 desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-                desc.BufferCount = 2;
-                // BitBlt model (DISCARD): one stable back buffer, so the video-processor output
-                // view and the D2D target bitmap can be created once. The flip models rotate
-                // buffers after every Present, which would force a full re-acquire per frame and
-                // has proven to stall the video thread on this path.
-                desc.Scaling = DXGI_SCALING_NONE;
-                desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-                desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-                hr = factory->CreateSwapChainForHwnd(impl->device.Get(), hwnd, &desc, nullptr, nullptr, &impl->swapchain);
+                desc.BufferCount = 1;
+                desc.OutputWindow = hwnd;
+                desc.Windowed = TRUE;
+                desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD; // BitBlt model: stable back buffer
+                hr = factory->CreateSwapChain(impl->device.Get(), &desc,
+                                              reinterpret_cast<IDXGISwapChain**>(impl->swapchain.ReleaseAndGetAddressOf()));
+                if (SUCCEEDED(hr)) {
+                    // The Alt+Enter fullscreen shortcut belongs to the client, not the system.
+                    factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+                }
             }
         }
     }
     if (FAILED(hr) || !impl->swapchain) {
         out_error = "无法创建交换链 " + HresultText(hr);
         return false;
-    }
-    // The Alt+Enter fullscreen shortcut belongs to the client, not the system.
-    {
-        ComPtr<IDXGIDevice2> dxgi_device2;
-        if (SUCCEEDED(impl->device.As(&dxgi_device2))) {
-            ComPtr<IDXGIAdapter> adapter;
-            if (SUCCEEDED(dxgi_device2->GetAdapter(&adapter))) {
-                ComPtr<IDXGIFactory2> factory_parent;
-                if (SUCCEEDED(adapter->GetParent(IID_PPV_ARGS(&factory_parent)))) {
-                    factory_parent->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
-                }
-            }
-        }
     }
 
     const HRESULT as_video_device = impl->device.As(&impl->video_device);

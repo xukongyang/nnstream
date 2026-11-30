@@ -190,13 +190,14 @@ struct AppWindow::Impl {
             StreamWindowOptions options;
             options.enable_input = !opt_no_input && !IsLoopbackHost(connect_host);
             options.title = L"nnStream — " + Utf8ToWide(connect_host);
-            std::string error;
-            if (!stream->Create(inst, options, error)) {
-                stream.reset();
-                EnableAllControls(hwnd, true);
-                SetStatus(L"连接失败：无法创建串流窗口");
-                return;
-            }
+        std::string error;
+        if (!stream->Create(inst, options, error)) {
+            AppendLog("stream window creation failed: " + error);
+            stream.reset();
+            EnableAllControls(hwnd, true);
+            SetStatus(L"连接失败：无法创建串流窗口");
+            return;
+        }
         }
 
         SessionCallbacks callbacks = stream->MakeCallbacks();

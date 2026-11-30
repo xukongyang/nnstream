@@ -122,6 +122,8 @@ struct HeadlessCounters {
     std::atomic<uint64_t> decode_ms_sum_micros{0};
     std::atomic<uint64_t> audio_packets{0};
     std::atomic<uint64_t> audio_frames{0};
+    std::atomic<int> first_received_ms{-1}; // ms from Connect() start to the first frame arriving
+    std::atomic<int> first_decoded_ms{-1};  // ms from Connect() start to the first decoded frame
     std::mutex mutex; // guards the two strings below
     std::string first_decode_error;
     std::wstring disconnect_reason;
@@ -175,7 +177,14 @@ int RunHeadless(const LaunchOptions& opt) {
     HeadlessCounters counters;
     FrameQueue queue;
     SessionCallbacks callbacks;
+    // Measured from the moment Connect() starts, so the numbers line up with connect_ms and with
+    // what a user perceives as "time to picture".
+    const Clock::time_point connect_begin = Clock::now();
     callbacks.on_video_frame = [&](VideoFrame&& frame) {
+        if (counters.first_received_ms.load() < 0) {
+            counters.first_received_ms.store(static_cast<int>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - connect_begin).count()));
+        }
         counters.received.fetch_add(1, std::memory_order_relaxed);
         queue.Push(std::move(frame));
     };
@@ -193,7 +202,6 @@ int RunHeadless(const LaunchOptions& opt) {
 
     Session session;
     std::wstring message;
-    const Clock::time_point connect_begin = Clock::now();
     const ConnectError connect_error =
         session.Connect(opt.host, opt.control_port, proto::kDefaultMediaPort, cfg, callbacks, message);
     const auto connect_ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - connect_begin).count();
@@ -253,6 +261,10 @@ int RunHeadless(const LaunchOptions& opt) {
             decoder.Submit(frame.data.data(), frame.data.size(), (frame.frame_flags & proto::kVideoFlagIdr) != 0, texture,
                            frame_width, frame_height, decode_ms, error);
         if (status == DecodeStatus::kGotFrame) {
+            if (counters.first_decoded_ms.load() < 0) {
+                counters.first_decoded_ms.store(static_cast<int>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - connect_begin).count()));
+            }
             counters.decoded.fetch_add(1, std::memory_order_relaxed);
             counters.decode_ms_sum_micros.fetch_add(static_cast<uint64_t>(decode_ms * 1000.0), std::memory_order_relaxed);
             width = frame_width;
@@ -296,13 +308,15 @@ int RunHeadless(const LaunchOptions& opt) {
         report(buf);
     }
     {
-        char buf[256]{};
+        char buf[320]{};
         std::snprintf(buf, sizeof(buf),
                       "net: fps=%.1f bitrate_mbps=%.1f rtt_ms=%.1f dropped_frames=%llu fec_recovered_stripes=%llu\n"
-                      "timing: avg_frame_interval_ms=%.1f p95_frame_interval_ms=%.1f host_encode_ms=%.1f",
+                      "timing: first_received_ms=%d first_decoded_ms=%d avg_frame_interval_ms=%.1f "
+                      "p95_frame_interval_ms=%.1f host_encode_ms=%.1f",
                       net.fps, net.bitrate_mbps, net.rtt_ms, static_cast<unsigned long long>(net.dropped_frames),
-                      static_cast<unsigned long long>(net.fec_recovered_stripes), net.avg_frame_interval_ms,
-                      net.p95_frame_interval_ms, net.host_encode_ms);
+                      static_cast<unsigned long long>(net.fec_recovered_stripes),
+                      counters.first_received_ms.load(), counters.first_decoded_ms.load(),
+                      net.avg_frame_interval_ms, net.p95_frame_interval_ms, net.host_encode_ms);
         report(buf);
     }
     {

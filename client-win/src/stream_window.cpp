@@ -382,6 +382,18 @@ struct StreamWindow::Impl {
                 if (impl) {
                     AppendLog(LOWORD(wparam) == WA_INACTIVE ? "WM_ACTIVATE inactive" : "WM_ACTIVATE active");
                     if (LOWORD(wparam) == WA_INACTIVE) {
+                        // Name whoever took the foreground: this log line identified the focus
+                        // steal pattern the first time it was investigated.
+                        HWND fg = GetForegroundWindow();
+                        wchar_t title[128]{};
+                        GetWindowTextW(fg, title, 128);
+                        wchar_t cls[128]{};
+                        GetClassNameW(fg, cls, 128);
+                        std::string narrow_title;
+                        std::string narrow_cls;
+                        for (wchar_t c : title) narrow_title += c < 128 ? static_cast<char>(c) : '?';
+                        for (wchar_t c : cls) narrow_cls += c < 128 ? static_cast<char>(c) : '?';
+                        AppendLog("foreground taken by class='" + narrow_cls + "' title='" + narrow_title + "'");
                         // The user is working elsewhere: never leave keys stuck down on the host.
                         impl->ReleaseAllToHost();
                         impl->ApplyOverlay();

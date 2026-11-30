@@ -259,8 +259,12 @@ bool VideoRenderer::Initialize(HWND hwnd, std::string& out_error) {
                 desc.SampleDesc.Count = 1;
                 desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
                 desc.BufferCount = 2;
-                desc.Scaling = DXGI_SCALING_STRETCH;
-                desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+                // BitBlt model (DISCARD): one stable back buffer, so the video-processor output
+                // view and the D2D target bitmap can be created once. The flip models rotate
+                // buffers after every Present, which would force a full re-acquire per frame and
+                // has proven to stall the video thread on this path.
+                desc.Scaling = DXGI_SCALING_NONE;
+                desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
                 desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
                 hr = factory->CreateSwapChainForHwnd(impl->device.Get(), hwnd, &desc, nullptr, nullptr, &impl->swapchain);
             }
@@ -414,11 +418,6 @@ bool VideoRenderer::PresentFrame(ID3D11Texture2D* nv12, UINT src_w, UINT src_h, 
         out_error = "交换链呈现失败 " + HresultText(hr);
         return false;
     }
-    // FLIP rotation: the buffer we just drew became the front buffer. Re-acquire the new back
-    // buffer now, or the next frame would write into what is on screen and the alternating
-    // never-written buffer would flash black every other frame.
-    impl.ReleaseBackbufferViews();
-    if (!impl.CreateBackbufferViews(out_error)) return false;
     return true;
 }
 
@@ -428,11 +427,7 @@ void VideoRenderer::Present(std::string& out_error) {
     std::lock_guard<std::mutex> lock(impl.render_mutex);
     if (!impl.ApplyPendingResize(out_error)) return;
     impl.DrawOverlay();
-    HRESULT hr = impl.swapchain->Present(1, 0);
-    if (SUCCEEDED(hr) && hr != DXGI_STATUS_OCCLUDED) {
-        impl.ReleaseBackbufferViews();
-        impl.CreateBackbufferViews(out_error);
-    }
+    impl.swapchain->Present(1, 0);
 }
 
 RECT VideoRenderer::PictureRect() const {

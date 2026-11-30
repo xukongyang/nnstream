@@ -85,7 +85,7 @@ bool Contains(const std::wstring& text, const wchar_t* needle) {
 }
 
 void VersionLineIsVersioned() {
-    NN_CHECK(nn::client::VersionLine() == "nnStream Client 0.2.3");
+    NN_CHECK(nn::client::VersionLine() == "nnStream Client 0.2.4");
     NN_CHECK(nn::client::VersionLine() == std::string("nnStream Client ") + nn::client::kClientVersion);
 }
 

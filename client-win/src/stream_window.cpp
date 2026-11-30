@@ -163,9 +163,12 @@ struct StreamWindow::Impl {
             return;
         }
 
-        UINT last_w = 0;
-        UINT last_h = 0;
-        while (!queue.cancelled()) {
+    UINT last_w = 0;
+    UINT last_h = 0;
+    std::chrono::steady_clock::time_point last_frame{};
+    bool has_frame = false;
+    bool stall_logged = false;
+    while (!queue.cancelled()) {
             VideoFrame frame;
             if (!queue.Pop(frame, 200)) continue;
             Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
@@ -185,8 +188,11 @@ struct StreamWindow::Impl {
                 if (w != last_w || h != last_h) {
                     last_w = w;
                     last_h = h;
+                    AppendLog("picture size changed to " + std::to_string(w) + "x" + std::to_string(h));
                     ApplyOverlay(); // re-centre the overlay panel for the new picture size
                 }
+                last_frame = std::chrono::steady_clock::now();
+                has_frame = true;
                 if (!renderer.PresentFrame(texture.Get(), w, h, error)) {
                     Finish(L"画面呈现失败：" + Utf8ToWide(error));
                     return;
@@ -197,6 +203,13 @@ struct StreamWindow::Impl {
                 // must restart with a keyframe.
                 session->RequestIdr();
             }
+            // Make a stalled picture visible in the log: no frame for 2 s means the host has
+            // nothing new to send (a still remote desktop) or the link is dying.
+            if (has_frame && std::chrono::steady_clock::now() - last_frame > std::chrono::seconds(2) && !stall_logged) {
+                stall_logged = true;
+                AppendLog("no video frames for 2 s (remote desktop is still or the link stalled)");
+            }
+            if (has_frame && std::chrono::steady_clock::now() - last_frame <= std::chrono::seconds(2)) stall_logged = false;
             texture = nullptr; // hand the surface back immediately
         }
     }
@@ -241,10 +254,16 @@ struct StreamWindow::Impl {
     void ReleaseAllToHost() {
         if (!session) return;
         uint32_t seq = 1;
-        for (const auto& packet : held.TakeReleasedKeyEvents(seq)) {
+        const auto keys = held.TakeReleasedKeyEvents(seq);
+        const auto buttons = held.TakeReleasedButtons();
+        if (forwarding) {
+            AppendLog("forwarding off: releasing " + std::to_string(keys.size()) + " keys, " +
+                      std::to_string(buttons.size()) + " buttons");
+        }
+        for (const auto& packet : keys) {
             session->SendKey(packet.scancode, packet.vk_code, false, packet.extended != 0);
         }
-        for (const uint8_t button : held.TakeReleasedButtons()) session->SendMouseButton(button, false);
+        for (const uint8_t button : buttons) session->SendMouseButton(button, false);
         forwarding = false;
     }
 
@@ -360,14 +379,18 @@ struct StreamWindow::Impl {
                 }
                 break;
             case WM_ACTIVATE:
-                if (impl && LOWORD(wparam) == WA_INACTIVE) {
-                    // The user is working elsewhere: never leave keys stuck down on the host.
-                    impl->ReleaseAllToHost();
-                    impl->ApplyOverlay();
+                if (impl) {
+                    AppendLog(LOWORD(wparam) == WA_INACTIVE ? "WM_ACTIVATE inactive" : "WM_ACTIVATE active");
+                    if (LOWORD(wparam) == WA_INACTIVE) {
+                        // The user is working elsewhere: never leave keys stuck down on the host.
+                        impl->ReleaseAllToHost();
+                        impl->ApplyOverlay();
+                    }
                 }
                 break;
             case WM_KILLFOCUS:
                 if (impl) {
+                    AppendLog("WM_KILLFOCUS");
                     impl->ReleaseAllToHost();
                     impl->ApplyOverlay();
                 }
@@ -380,6 +403,7 @@ struct StreamWindow::Impl {
                 }
                 if (!impl->forwarding && impl->options.enable_input) {
                     // The click that re-focuses us is spent locally, not forwarded.
+                    AppendLog("click resumes forwarding");
                     impl->forwarding = true;
                     impl->ApplyOverlay();
                     return 0;

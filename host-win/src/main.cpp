@@ -223,6 +223,33 @@ public:
         }
     }
 
+    // Keeps the capture's cached last frame alive and fresh while no stream is running, so a
+    // client connecting to a still desktop gets its first frame instantly instead of waiting for
+    // the desktop to happen to change.
+    void StartWarmup() {
+        warmup_thread_ = std::thread([this]() {
+            std::string err;
+            nn::win::CapturedFrame frame{};
+            bool reinit = false;
+            while (!warmup_stop_.load()) {
+                if (!streaming_.load()) {
+                    std::lock_guard<std::mutex> lock(capture_mutex_);
+                    if (!streaming_.load() &&
+                        capture_.Initialize(display_mgr_.ActivePrimaryDeviceName(), /*prefer_hdr=*/false, err)) {
+                        reinit = false;
+                        capture_.AcquireFrame(1500, frame, reinit); // builds/refreshes the cache
+                    }
+                }
+                for (int i = 0; i < 30 && !warmup_stop_.load(); ++i) Sleep(100);
+            }
+        });
+    }
+
+    void StopWarmup() {
+        warmup_stop_ = true;
+        if (warmup_thread_.joinable()) warmup_thread_.join();
+    }
+
 private:
     void StartStream(const nn::proto::StreamConfig& cfg) {
         // Cancel any pending idle display teardown so we reuse the warm virtual display instantaneously.
@@ -325,7 +352,13 @@ private:
                 encoder->Shutdown();
                 encoder.reset();
             }
-            if (!capture.Initialize(display_mgr_.ActivePrimaryDeviceName(), want_hdr, err)) {
+            bool capture_ok = false;
+            {
+                // Serializes with the idle warm-up thread, which also touches the capture.
+                std::lock_guard<std::mutex> lock(capture_mutex_);
+                capture_ok = capture_.Initialize(display_mgr_.ActivePrimaryDeviceName(), want_hdr, err);
+            }
+            if (!capture_ok) {
                 std::cerr << "[Stream] DXGI init failed: " << err << "\n";
                 return false;
             }
@@ -451,6 +484,9 @@ private:
         uint32_t frame_id = 1;
         uint64_t last_log_us = NowMicros();
         uint64_t next_paced_frame_us = 0;
+        // Set when the pacer skipped an updated frame; the still-desktop branch flushes it so the
+        // final state of a click/interaction always reaches the client.
+        bool skipped_update_pending = false;
         const uint32_t timeout_ms = std::clamp<uint32_t>(1000 / std::max<uint16_t>(cfg.fps, 30), 4, 16);
 
         while (streaming_ && !g_quit) {
@@ -473,7 +509,12 @@ private:
 
             nn::win::CapturedFrame frame{};
             bool need_reinit = false;
-            if (!capture.AcquireFrame(timeout_ms, frame, need_reinit)) {
+            bool acquired = false;
+            {
+                std::lock_guard<std::mutex> lock(capture_mutex_);
+                acquired = capture_.AcquireFrame(timeout_ms, frame, need_reinit);
+            }
+            if (!acquired) {
                 if (need_reinit) {
                     std::cout << "[Stream] DXGI access lost (desktop switch / UAC / mode change), reinitializing...\n";
                     Sleep(100);
@@ -506,10 +547,22 @@ private:
                 server_.SendCursorShape(chdr, frame.cursor.bgra_pixels);
             }
 
-            if (!frame.texture || (!frame.frame_updated && !force_idr_)) {
+            if (!frame.texture) {
                 continue;
             }
-            ++stat_acq_updated_;
+            if (!frame.frame_updated && !force_idr_) {
+                // Desktop went still. If frames were skipped by the pacer while things were
+                // moving, the texture now holds the FINAL state that the user's last click
+                // produced — encode it, or that result never reaches the client and the click
+                // looks like it did nothing.
+                if (skipped_update_pending) {
+                    skipped_update_pending = false;
+                } else {
+                    continue;
+                }
+            } else {
+                ++stat_acq_updated_;
+            }
 
             const bool want_idr = force_idr_.exchange(false);
             // Software frame pacer: active ONLY when the display's actual refresh rate exceeds the
@@ -519,6 +572,9 @@ private:
                 const uint64_t interval_us = 1000000ULL / static_cast<uint64_t>(cfg.fps);
                 constexpr uint64_t kJitterToleranceUs = 800ULL;
                 if (next_paced_frame_us > 0 && now_us + kJitterToleranceUs < next_paced_frame_us) {
+                    if (frame.frame_updated) {
+                        skipped_update_pending = true; // final state must be flushed once still
+                    }
                     continue;
                 }
                 if (next_paced_frame_us == 0 || now_us > next_paced_frame_us + interval_us * 2ULL) {
@@ -562,7 +618,10 @@ private:
             encoder->Shutdown();
             encoder.reset();
         }
-        capture.Shutdown();
+        {
+            std::lock_guard<std::mutex> lock(capture_mutex_);
+            capture.Shutdown(); // keeps the cached frame; duplication/device are re-created later
+        }
         if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
     }
 
@@ -571,6 +630,11 @@ private:
     std::unique_ptr<nn::win::IInputInjector> injector_;
     nn::win::NetServer server_;
     nn::win::StatusSharedMemWriter status_writer_;
+    // Idle-time capture warm-up: refreshes the cached last frame while no stream is running so a
+    // client connecting to a still desktop gets its first frame instantly.
+    std::mutex capture_mutex_;
+    std::thread warmup_thread_;
+    std::atomic<bool> warmup_stop_{false};
 
     std::string local_ip_;
     bool has_vdd_ = false;
@@ -631,6 +695,7 @@ int RunWorkerMode(bool redirect_to_log, uint16_t control_port = nn::proto::kDefa
         if (stop_evt) CloseHandle(stop_evt);
         return 1;
     }
+    app.StartWarmup();
 
     uint64_t last_status_ms = GetTickCount64();
     while (!g_quit) {
@@ -670,6 +735,7 @@ int RunWorkerMode(bool redirect_to_log, uint16_t control_port = nn::proto::kDefa
         }
     }
 
+    app.StopWarmup();
     app.Stop();
     if (restore_evt) CloseHandle(restore_evt);
     if (stop_evt) CloseHandle(stop_evt);

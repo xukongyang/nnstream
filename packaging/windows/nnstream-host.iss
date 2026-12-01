@@ -44,14 +44,14 @@ RestartApplications=no
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Types]
-Name: "full"; Description: "Full installation (Host + Virtual Display + Xbox Gamepad Driver)"
-Name: "compact"; Description: "Host service only (no virtual drivers)"
-Name: "custom"; Description: "Custom installation"; Flags: iscustom
+Name: "full"; Description: "Standard installation (Host service & tray, no virtual drivers)"
+Name: "compact"; Description: "Host service only (no tray, no virtual drivers)"
+Name: "custom"; Description: "Custom installation (optionally add the virtual drivers)"; Flags: iscustom
 
 [Components]
 Name: "core"; Description: "nnStream Host Service & System Tray (AMD AMF / Intel QSV / NVIDIA NVENC)"; Types: full compact custom; Flags: fixed
-Name: "zakovdd"; Description: "ZakoVDD Virtual Display Driver (4K/5K 120Hz HDR, no Test Signing Mode)"; Types: full
-Name: "vigembus"; Description: "ViGEmBus Virtual Xbox 360 Controller Driver (WHQL signed)"; Types: full
+Name: "zakovdd"; Description: "ZakoVDD Virtual Display Driver (4K/5K 120Hz HDR, no Test Signing Mode)"; Types: custom
+Name: "vigembus"; Description: "ViGEmBus Virtual Xbox 360 Controller Driver (WHQL signed)"; Types: custom
 
 [Tasks]
 Name: "autostart"; Description: "Start nnStream Windows Service automatically at boot"; GroupDescription: "Service Options:"; Components: core

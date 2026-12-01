@@ -127,9 +127,16 @@ struct AppWindow::Impl {
 
     void PopulateFromSettings() {
         const HWND host_combo = GetDlgItem(hwnd, IDC_HOST_COMBO);
-        SetWindowTextW(host_combo, Utf8ToWide(settings.host).c_str());
+        // Fixed startup state per the user's workflow: the box always opens at the loopback host,
+        // the home tunnel entry is the second choice, and other recently used addresses follow.
+        // The last-connected host is deliberately NOT restored as the visible value.
+        SetWindowTextW(host_combo, L"127.0.0.1");
+        ComboBox_ResetContent(host_combo);
+        ComboBox_AddString(host_combo, L"127.0.0.1");
+        ComboBox_AddString(host_combo, L"192.168.1.198");
         for (const std::string& recent : settings.recent_hosts) {
-            ComboBox_AddString(host_combo, Utf8ToWide(recent).c_str());
+            const std::wstring w = Utf8ToWide(recent);
+            if (w != L"127.0.0.1" && w != L"192.168.1.198") ComboBox_AddString(host_combo, w.c_str());
         }
         // The dialog template cannot carry combo items, so every list is filled in code — without
         // this the resolution/fps/bitrate/fec boxes are empty and nothing can be picked.
@@ -142,16 +149,10 @@ struct AppWindow::Impl {
         fill_combo(GetDlgItem(hwnd, IDC_FEC_COMBO), {L"0", L"10", L"15", L"20"});
         // Preset Mbps values; the box stays editable for anything else in range.
         fill_combo(GetDlgItem(hwnd, IDC_BITRATE_COMBO), {L"5", L"10", L"20", L"30"});
-        // HEVC first and default (best quality-per-bit for desktop content); unknown saved values
-        // fall back to it. H.264 decodes everywhere, AV1 needs capable hardware at both ends.
-        fill_combo(GetDlgItem(hwnd, IDC_CODEC_COMBO), {L"HEVC (默认画质)", L"H.264 (兼容)", L"AV1 (高效压缩)"});
-        if (settings.codec == static_cast<uint8_t>(nn::proto::CodecType::Av1)) {
-            ComboBox_SetCurSel(GetDlgItem(hwnd, IDC_CODEC_COMBO), 2);
-        } else if (settings.codec == static_cast<uint8_t>(nn::proto::CodecType::H264)) {
-            ComboBox_SetCurSel(GetDlgItem(hwnd, IDC_CODEC_COMBO), 1);
-        } else {
-            ComboBox_SetCurSel(GetDlgItem(hwnd, IDC_CODEC_COMBO), 0); // HEVC
-        }
+        // H.264 first and always the startup default (decodes on every Windows); switching to
+        // HEVC/AV1 is a per-session choice and is not restored on the next launch.
+        fill_combo(GetDlgItem(hwnd, IDC_CODEC_COMBO), {L"H.264 (兼容)", L"HEVC (默认画质)", L"AV1 (高效压缩)"});
+        ComboBox_SetCurSel(GetDlgItem(hwnd, IDC_CODEC_COMBO), 0);
         CheckRadioButton(hwnd, IDC_MODE_PHYSICAL, IDC_MODE_VDD,
                          settings.display_mode == DisplayMode::kVirtualDisplay ? IDC_MODE_VDD : IDC_MODE_PHYSICAL);
         SelectResolutionUi(settings.width, settings.height);

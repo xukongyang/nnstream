@@ -204,10 +204,10 @@ struct AppWindow::Impl {
                                                                ? 15
                                                                : 20);
         cfg.bitrate_kbps = *bitrate;
-        // 0 = HEVC (default), 1 = H.264, 2 = AV1 — matching the combo fill order above.
+        // 0 = H.264 (default), 1 = HEVC, 2 = AV1 — matching the combo fill order above.
         const LONG codec_sel = ComboBox_GetCurSel(GetDlgItem(hwnd, IDC_CODEC_COMBO));
-        cfg.codec = codec_sel <= 0   ? nn::proto::CodecType::Hevc8Bit
-                    : codec_sel == 1 ? nn::proto::CodecType::H264
+        cfg.codec = codec_sel <= 0   ? nn::proto::CodecType::H264
+                    : codec_sel == 1 ? nn::proto::CodecType::Hevc8Bit
                                      : nn::proto::CodecType::Av1;
         cfg.audio_enabled = IsDlgButtonChecked(hwnd, IDC_AUDIO_CHECK) == BST_CHECKED;
         cfg.use_tcp_media = IsDlgButtonChecked(hwnd, IDC_TCP_MEDIA_CHECK) == BST_CHECKED;

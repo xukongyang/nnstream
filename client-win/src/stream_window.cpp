@@ -156,6 +156,16 @@ struct StreamWindow::Impl {
     std::chrono::steady_clock::time_point last_frame{};
     bool has_frame = false;
     bool stall_logged = false;
+    // Present-side latency probe: PresentFrame blocks through DXGI vsync wait, so a growing
+    // average points at render-side queueing (decode producing faster than vsync consumes).
+    double present_min = 1e9;
+    double present_max = 0.0;
+    double present_sum = 0.0;
+    int present_count = 0;
+    double c2p_sum = 0.0; // capture -> present trend (same-host only)
+    double c2p_max = 0.0;
+    int c2p_count = 0;
+    auto last_present_log = std::chrono::steady_clock::now();
     while (!queue.cancelled()) {
             VideoFrame frame;
             if (!queue.Pop(frame, 200)) continue;
@@ -187,15 +197,52 @@ struct StreamWindow::Impl {
                 }
                 last_frame = std::chrono::steady_clock::now();
                 has_frame = true;
+                // Present latency probe: PresentFrame blocks through the DXGI vsync wait, so its
+                // duration is the render-side queueing the other probes cannot see. A growing
+                // average means frames are piling up at presentation.
+                const auto present_started = std::chrono::steady_clock::now();
                 if (!renderer.PresentFrame(texture.Get(), w, h, error)) {
                     Finish(L"画面呈现失败：" + Utf8ToWide(error));
                     return;
+                }
+                {
+                    const double present_ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - present_started).count();
+                    present_min = std::min(present_min, present_ms);
+                    present_max = std::max(present_max, present_ms);
+                    present_sum += present_ms;
+                    ++present_count;
+                    const double capture_to_present_ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now().time_since_epoch()).count() -
+                        (frame.capture_ts_us / 1000.0);
+                    if (capture_to_present_ms >= 0) {
+                        c2p_sum += capture_to_present_ms;
+                        c2p_max = std::max(c2p_max, capture_to_present_ms);
+                        ++c2p_count;
+                    }
                 }
                 session->RecordDecodedFrame(frame.data.size(), decode_ms, frame.host_encode_10us / 100.0);
             } else if (status == DecodeStatus::kError) {
                 // Without a reference picture every following frame turns to noise, so the host
                 // must restart with a keyframe.
                 session->RequestIdr();
+            }
+            if (std::chrono::steady_clock::now() - last_present_log > std::chrono::seconds(5) && present_count > 0) {
+                char pbuf[160];
+                std::snprintf(pbuf, sizeof(pbuf),
+                              "present: avg=%.1f ms min=%.1f max=%.1f (n=%d)%s capture->present max=%.0f ms",
+                              present_sum / present_count, present_min, present_max, present_count,
+                              c2p_count > 0 ? "" : " [cross-clock]",
+                              c2p_count > 0 ? c2p_max : 0.0);
+                AppendLog(pbuf);
+                present_min = 1e9;
+                present_max = 0.0;
+                present_sum = 0.0;
+                present_count = 0;
+                c2p_sum = 0.0;
+                c2p_max = 0.0;
+                c2p_count = 0;
+                last_present_log = std::chrono::steady_clock::now();
             }
             // Make a stalled picture visible in the log: no frame for 2 s means the host has
             // nothing new to send (a still remote desktop) or the link is dying.

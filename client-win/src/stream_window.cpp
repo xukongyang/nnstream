@@ -156,6 +156,14 @@ struct StreamWindow::Impl {
     std::chrono::steady_clock::time_point last_frame{};
     bool has_frame = false;
     bool stall_logged = false;
+    // End-to-end delay probe: the host stamps every frame with its steady-clock capture time, so
+    // (client steady now − capture_ts) tracks the capture→decode→present pipeline delay and, more
+    // importantly, its TREND — a growing number means frames are queuing up somewhere.
+    double e2e_min = 1e9;
+    double e2e_max = 0.0;
+    double e2e_sum = 0.0;
+    int e2e_count = 0;
+    auto last_e2e_log = std::chrono::steady_clock::now();
     while (!queue.cancelled()) {
             VideoFrame frame;
             if (!queue.Pop(frame, 200)) continue;
@@ -174,6 +182,26 @@ struct StreamWindow::Impl {
             const DecodeStatus status = decoder.Submit(frame.data.data(), frame.data.size(), is_idr, texture, w, h,
                                                        decode_ms, submit_error);
             if (status == DecodeStatus::kGotFrame) {
+                const double e2e_ms = std::chrono::duration<double, std::milli>(
+                                          std::chrono::steady_clock::now().time_since_epoch()).count() -
+                                      (frame.capture_ts_us / 1000.0);
+                if (e2e_ms >= 0) { // cross-machine clocks are not comparable; skip negative samples
+                    e2e_min = std::min(e2e_min, e2e_ms);
+                    e2e_max = std::max(e2e_max, e2e_ms);
+                    e2e_sum += e2e_ms;
+                    ++e2e_count;
+                }
+                if (std::chrono::steady_clock::now() - last_e2e_log > std::chrono::seconds(5) && e2e_count > 0) {
+                    char buf[128];
+                    std::snprintf(buf, sizeof(buf), "video e2e delay ms: avg=%.0f min=%.0f max=%.0f (n=%d)",
+                                  e2e_sum / e2e_count, e2e_min, e2e_max, e2e_count);
+                    AppendLog(buf);
+                    e2e_min = 1e9;
+                    e2e_max = 0.0;
+                    e2e_sum = 0.0;
+                    e2e_count = 0;
+                    last_e2e_log = std::chrono::steady_clock::now();
+                }
                 if (!got_first_frame) {
                     got_first_frame = true;
                     AppendLog("first frame decoded and presented");

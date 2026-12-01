@@ -3,8 +3,11 @@
 #include <d3d11.h>
 #include <mfapi.h>
 #include <mferror.h>
+#include <mfidl.h>
 #include <mfobjects.h>
 #include <mftransform.h>
+#include <codecapi.h>
+#include <strmif.h> // ICodecAPI
 
 #include <algorithm>
 #include <chrono>
@@ -119,6 +122,19 @@ struct VideoDecoder::Impl {
             attributes->GetUINT32(MF_TRANSFORM_ASYNC, &asynchronous_value);
             if (FAILED(attributes->GetUINT32(MF_SA_D3D11_AWARE, &d3d_capable)) || d3d_capable == 0) {
                 attributes->GetUINT32(MF_SA_D3D_AWARE, &d3d_capable);
+            }
+            // Decoders buffer several frames by default (pipeline/B-frame tuning). Remote
+            // streaming needs every input frame out immediately: MF_LOW_LATENCY (async MFTs)
+            // plus CODECAPI_AVLowLatencyMode (sync/hardware decoders) turn that buffering off.
+            attributes->SetUINT32(MF_LOW_LATENCY, TRUE);
+        }
+        {
+            ComPtr<ICodecAPI> codec_api;
+            if (SUCCEEDED(candidate.As(&codec_api))) {
+                VARIANT low_latency{};
+                low_latency.vt = VT_BOOL;
+                low_latency.boolVal = VARIANT_TRUE;
+                codec_api->SetValue(&CODECAPI_AVLowLatencyMode, &low_latency);
             }
         }
         const bool use_d3d = allow_d3d && d3d_capable != 0 && device != nullptr;

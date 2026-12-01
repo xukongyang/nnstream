@@ -715,7 +715,10 @@ int RunWorkerMode(bool redirect_to_log, uint16_t control_port = nn::proto::kDefa
         if (stop_evt) CloseHandle(stop_evt);
         return 1;
     }
-    app.StartWarmup();
+    // Disabled for now: the idle warm-up thread re-initializes the capture while a client may
+    // concurrently drive StartStream/encoder init, which coincided with intermittent H.264
+    // encoder init failures on the test host. Re-enable only after adding real mutual exclusion.
+    // app.StartWarmup();
 
     uint64_t last_status_ms = GetTickCount64();
     while (!g_quit) {

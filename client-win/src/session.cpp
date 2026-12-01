@@ -569,9 +569,16 @@ void Session::OnConnectionLost(const std::wstring& reason) {
     if (!connected_.exchange(false)) return;
     running_ = false; // stops the other loops; the owner's Disconnect() closes the sockets
     {
-        std::string narrow = "session lost: ";
-        for (wchar_t c : reason) narrow += c < 128 ? static_cast<char>(c) : '?';
-        AppendLog(narrow);
+        // Write the reason as UTF-8 bytes: the log file holds raw bytes and reads fine as UTF-8,
+        // while the old per-wchar '?' mangle hid the actual host error text.
+        const int len = WideCharToMultiByte(CP_UTF8, 0, reason.c_str(), static_cast<int>(reason.size()),
+                                            nullptr, 0, nullptr, nullptr);
+        std::string utf8(static_cast<size_t>(len > 0 ? len : 0), '\0');
+        if (len > 0) {
+            WideCharToMultiByte(CP_UTF8, 0, reason.c_str(), static_cast<int>(reason.size()), utf8.data(), len,
+                                nullptr, nullptr);
+        }
+        AppendLog("session lost: " + utf8);
     }
     if (callbacks_.on_disconnected) callbacks_.on_disconnected(reason);
 }

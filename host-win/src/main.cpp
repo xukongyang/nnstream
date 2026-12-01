@@ -2,6 +2,7 @@
 #include "audio_capture.hpp"
 #include "display_manager.hpp"
 #include "dxgi_capture.hpp"
+#include "clipboard_text.hpp"
 #include "host_ipc.hpp"
 #include "input_injector.hpp"
 #include "net_server.hpp"
@@ -127,6 +128,17 @@ public:
             injector_->InjectKey(p);
         };
         cbs.on_gamepad = [this](const auto& p) { injector_->InjectGamepad(p); };
+        cbs.on_clipboard_text = [this](const std::string& text) {
+            // From the client's clipboard onto ours. Record it as the last local set so the
+            // poller does not bounce the same text straight back.
+            std::string set_err;
+            if (nn::win::SetClipboardTextUtf8(text, set_err)) {
+                std::lock_guard<std::mutex> lock(clipboard_mutex_);
+                last_clipboard_text_ = text;
+            } else {
+                std::cerr << "[Clipboard] Set failed: " << set_err << "\n";
+            }
+        };
 
         std::string err;
         if (!server_.Start(control_port_, media_port_, hello, std::move(cbs), err)) {
@@ -221,6 +233,42 @@ public:
             display_mgr_.RestoreOriginalTopology();
             PublishStatus();
         }
+    }
+
+public:
+    void StartClipboardSync() {
+        clipboard_thread_ = std::thread([this]() {
+            uint32_t last_sequence = nn::win::GetClipboardSequence();
+            std::string err;
+            while (!clipboard_stop_.load()) {
+                for (int i = 0; i < 15 && !clipboard_stop_.load(); ++i) Sleep(100);
+                if (clipboard_stop_.load()) break;
+                const uint32_t sequence = nn::win::GetClipboardSequence();
+                if (sequence == last_sequence) continue;
+                last_sequence = sequence;
+                if (!streaming_.load() || !server_.HasConnectedClient()) continue;
+                nn::win::SyncThreadToInputDesktop();
+                std::string text;
+                if (!nn::win::GetClipboardTextUtf8(text, err)) {
+                    err.clear(); // no text on the clipboard: nothing to sync
+                    continue;
+                }
+                std::lock_guard<std::mutex> lock(clipboard_mutex_);
+                if (text == last_clipboard_text_ || text.empty() ||
+                    text.size() > nn::proto::kMaxClipboardBytes) {
+                    continue;
+                }
+                last_clipboard_text_ = text;
+                server_.SendControlMessage(nn::proto::ControlMsgType::ClipboardText, text.data(),
+                                           static_cast<uint32_t>(text.size()));
+            }
+        });
+    }
+
+    void StopClipboardSync() {
+        clipboard_stop_ = true;
+        if (clipboard_thread_.joinable()) clipboard_thread_.join();
+        clipboard_thread_ = {};
     }
 
     // Keeps the capture's cached last frame alive and fresh while no stream is running, so a
@@ -630,6 +678,13 @@ private:
     std::unique_ptr<nn::win::IInputInjector> injector_;
     nn::win::NetServer server_;
     nn::win::StatusSharedMemWriter status_writer_;
+    // Clipboard text sync: poll the local clipboard, push changes to the client; client changes
+    // land via on_clipboard_text. The anti-loop guard compares content, not sequence numbers.
+    std::mutex clipboard_mutex_;
+    std::string last_clipboard_text_;
+    std::thread clipboard_thread_;
+    std::atomic<bool> clipboard_stop_{false};
+
     // Idle-time capture warm-up: refreshes the cached last frame while no stream is running so a
     // client connecting to a still desktop gets its first frame instantly.
     std::mutex capture_mutex_;
@@ -695,7 +750,7 @@ int RunWorkerMode(bool redirect_to_log, uint16_t control_port = nn::proto::kDefa
         if (stop_evt) CloseHandle(stop_evt);
         return 1;
     }
-    app.StartWarmup();
+    app.StartClipboardSync();
 
     uint64_t last_status_ms = GetTickCount64();
     while (!g_quit) {
@@ -736,6 +791,7 @@ int RunWorkerMode(bool redirect_to_log, uint16_t control_port = nn::proto::kDefa
     }
 
     app.StopWarmup();
+    app.StopClipboardSync();
     app.Stop();
     if (restore_evt) CloseHandle(restore_evt);
     if (stop_evt) CloseHandle(stop_evt);

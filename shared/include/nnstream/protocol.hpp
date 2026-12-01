@@ -45,7 +45,14 @@ enum class ControlMsgType : uint16_t {
     // UDP datagram travels as one control message instead, so no media-specific framing is
     // needed on the TCP stream. Peers that predate this just ignore the unknown type.
     MediaPacket = 11,
+    // Payload is UTF-8 text (truncated to kMaxClipboardBytes): a clipboard text change from the
+    // peer. Bidirectional; peers that predate this ignore the unknown type.
+    ClipboardText = 12,
 };
+
+// Clipboard sync: text payload cap. Larger clipboard contents are dropped (a remote-control
+// session rarely needs to mirror multi-megabyte pastes; keeps one bad peer from flooding).
+inline constexpr uint32_t kMaxClipboardBytes = 1 * 1024 * 1024;
 
 enum class UdpPacketType : uint8_t {
     VideoShard = 1,

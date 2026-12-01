@@ -100,6 +100,7 @@ set(NN_VIGEM_DIR "" CACHE PATH "Optional local path to ViGEmClient source direct
 add_executable(nnstream-host WIN32
     src/main.cpp
     src/audio_capture.cpp
+    src/clipboard_text.cpp
     src/display_manager.cpp
     src/dxgi_capture.cpp
     src/hdr_converter.cpp

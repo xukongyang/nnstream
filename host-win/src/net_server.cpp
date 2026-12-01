@@ -371,6 +371,14 @@ void NetServer::HandleTcpClient(SOCKET client_sock, const sockaddr_in& client_ad
                 }
                 break;
             }
+            case nn::proto::ControlMsgType::ClipboardText: {
+                // UTF-8 text from the client's clipboard (size-capped by the sender).
+                if (callbacks_.on_clipboard_text && !payload.empty() &&
+                    payload.size() <= nn::proto::kMaxClipboardBytes) {
+                    callbacks_.on_clipboard_text(std::string(payload.begin(), payload.end()));
+                }
+                break;
+            }
             default:
                 break;
         }

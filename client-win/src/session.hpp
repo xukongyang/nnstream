@@ -71,6 +71,8 @@ struct SessionCallbacks {
     // Invoked at most once per connection when the host goes away, on the TCP receive thread or
     // the ping thread. Must not call Disconnect() from inside — tell the owner instead.
     std::function<void(std::wstring reason)> on_disconnected;
+    // Clipboard text (UTF-8, ≤ kMaxClipboardBytes) from the host, on the TCP receive thread.
+    std::function<void(const std::string&)> on_clipboard_text;
 };
 
 // One connection to an nnStream host: the TCP control channel, the UDP media channel and the
@@ -103,6 +105,9 @@ public:
     void SendMouseButton(uint8_t button, bool pressed); // button: proto::MouseButtonId
     void SendMouseWheel(int16_t dx, int16_t dy);
     void SendKey(uint16_t scancode, uint16_t vk_code, bool pressed, bool extended);
+    // Clipboard text (UTF-8) to the host's clipboard. Silently ignored above
+    // nn::proto::kMaxClipboardBytes.
+    void SendClipboardText(const std::string& utf8);
     void RequestIdr();
 
     // Feeds the FPS / bitrate / decode-time figures: call once per presented frame, with

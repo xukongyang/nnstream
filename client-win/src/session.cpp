@@ -408,6 +408,14 @@ void Session::TcpRecvLoop() {
 }
 
 bool Session::HandleControlMessage(uint16_t msg_type, const std::vector<uint8_t>& payload) {
+    if (static_cast<proto::ControlMsgType>(msg_type) == proto::ControlMsgType::ClipboardText) {
+        // UTF-8 clipboard text from the host. Never bounced back by the host (anti-loop guard on
+        // both ends), so forwarding to the callback is safe.
+        if (callbacks_.on_clipboard_text && !payload.empty()) {
+            callbacks_.on_clipboard_text(std::string(payload.begin(), payload.end()));
+        }
+        return false;
+    }
     if (static_cast<proto::ControlMsgType>(msg_type) != proto::ControlMsgType::ServerError) {
         // CursorShapeUpdate (the cursor is visible in the video), GamepadRumble (no gamepad
         // passthrough here) and DisplayColorInfo (SDR only): read and ignored.
@@ -561,6 +569,11 @@ void Session::AdaptBitrate() {
         SendControl(proto::ControlMsgType::UpdateConfig, &stream, sizeof(stream));
         AppendLog("adaptive bitrate -> " + std::to_string(target) + " kbps");
     }
+}
+
+void Session::SendClipboardText(const std::string& utf8) {
+    if (utf8.size() > nn::proto::kMaxClipboardBytes) return;
+    SendControl(nn::proto::ControlMsgType::ClipboardText, utf8.data(), static_cast<uint32_t>(utf8.size()));
 }
 
 void Session::OnConnectionLost(const std::wstring& reason) {

@@ -114,7 +114,11 @@ struct StreamWindow::Impl {
     UINT picture_w = 0;        // from the decoder; drives the picture rect
     UINT picture_h = 0;
     std::wstring notice;       // first line of the stats HUD (e.g. the loopback note)
-
+    // Clipboard text sync. The anti-loop guard is content-based: when we set the clipboard
+    // ourselves (from the host's text) the resulting WM_CLIPBOARDUPDATE reads back the same
+    // string and is dropped instead of being bounced to the host.
+    std::mutex clipboard_mutex;
+    std::string last_clipboard_text;
     void ApplyOverlay() {
         OverlayState state;
         state.visible = false;
@@ -302,6 +306,80 @@ struct StreamWindow::Impl {
         forwarding = false;
     }
 
+    // ---- Clipboard text sync ----
+
+    // Reads CF_UNICODETEXT off the clipboard. Returns false when there is nothing textual.
+    bool ReadLocalClipboard(std::string& out_utf8) {
+        if (!OpenClipboard(hwnd)) return false;
+        bool ok = false;
+        HANDLE handle = GetClipboardData(CF_UNICODETEXT);
+        if (handle) {
+            const wchar_t* wide = static_cast<const wchar_t*>(GlobalLock(handle));
+            if (wide) {
+                out_utf8 = WideToUtf8(wide);
+                GlobalUnlock(handle);
+                ok = true;
+            }
+        }
+        CloseClipboard();
+        return ok;
+    }
+
+    bool WriteLocalClipboardUtf8(const std::string& utf8) {
+        const std::wstring wide = Utf8ToWide(utf8);
+        const size_t bytes = (wide.size() + 1) * sizeof(wchar_t);
+        if (!OpenClipboard(hwnd)) return false;
+        bool ok = false;
+        if (EmptyClipboard()) {
+            HGLOBAL handle = GlobalAlloc(GMEM_MOVEABLE, bytes);
+            if (handle) {
+                void* mem = GlobalLock(handle);
+                if (mem) {
+                    std::memcpy(mem, wide.c_str(), bytes);
+                    GlobalUnlock(handle);
+                    if (SetClipboardData(CF_UNICODETEXT, handle) != nullptr) {
+                        ok = true; // ownership transferred to the clipboard
+                    } else {
+                        GlobalFree(handle);
+                    }
+                } else {
+                    GlobalFree(handle);
+                }
+            }
+        }
+        CloseClipboard();
+        return ok;
+    }
+
+    // WM_CLIPBOARDUPDATE handler (UI thread). Anything equal to what we last pushed is our own
+    // echo coming back and is dropped; anything new travels to the host.
+    void OnLocalClipboardChanged() {
+        std::string text;
+        if (!ReadLocalClipboard(text) || text.empty()) return;
+        if (text.size() > nn::proto::kMaxClipboardBytes) return;
+        {
+            std::lock_guard<std::mutex> lock(clipboard_mutex);
+            if (text == last_clipboard_text) return; // echo of our own SetClipboard
+            last_clipboard_text = text;
+        }
+        if (session && session->IsConnected()) session->SendClipboardText(text);
+    }
+
+    // ClipboardText from the host (TCP recv thread): place it on the local clipboard. The
+    // resulting WM_CLIPBOARDUPDATE reads back the same string and is dropped by the guard above.
+    void SetLocalClipboardUtf8(const std::string& utf8) {
+        std::string set_err;
+        {
+            std::lock_guard<std::mutex> lock(clipboard_mutex);
+            if (WriteLocalClipboardUtf8(utf8)) {
+                last_clipboard_text = utf8;
+            } else {
+                set_err = "failed";
+            }
+        }
+        if (!set_err.empty()) AppendLog("clipboard set failed");
+    }
+
     // The whole gate for host-directed input, in one place.
     InputContext MakeInputContext() {
         InputContext ctx;
@@ -427,6 +505,9 @@ struct StreamWindow::Impl {
                 if (impl->on_closed) impl->on_closed(reason ? *reason : L"已断开连接");
                 return 0;
             }
+            case WM_CLIPBOARDUPDATE:
+                if (impl) impl->OnLocalClipboardChanged();
+                return 0;
             case WM_DESTROY:
                 if (impl) {
                     KillTimer(hwnd, Impl::kStatsTimerId);
@@ -465,6 +546,9 @@ SessionCallbacks StreamWindow::MakeCallbacks() {
     // window down.
     callbacks.on_video_frame = [impl = impl_](VideoFrame&& frame) { impl->queue.Push(std::move(frame)); };
     callbacks.on_audio = [impl = impl_](const int16_t* pcm, size_t frames) { impl->audio.Submit(pcm, frames); };
+    // Host clipboard text -> local clipboard. Runs on the TCP recv thread; the clipboard write is
+    // thread-safe (OpenClipboard/CloseClipboard) and the anti-loop guard is mutex-protected.
+    callbacks.on_clipboard_text = [impl = impl_](const std::string& text) { impl->SetLocalClipboardUtf8(text); };
     return callbacks;
 }
 
@@ -522,6 +606,9 @@ void StreamWindow::AttachSession(Session* session) {
     // Connected and focused: control goes straight to the host (unless disabled for this host).
     impl_->forwarding = impl_->options.enable_input;
     SetTimer(impl_->hwnd, Impl::kStatsTimerId, 1000, nullptr);
+    // Clipboard text sync: the listener posts WM_CLIPBOARDUPDATE whenever the local clipboard
+    // changes; host-side changes arrive as ClipboardText control messages (see DlgProc).
+    AddClipboardFormatListener(impl_->hwnd);
     impl_->video_thread = std::thread([impl = impl_] { impl->VideoThread(); });
 }
 
@@ -553,6 +640,7 @@ void StreamWindow::Destroy() {
     Impl* impl = impl_;
     impl_ = nullptr;
     HWND hwnd = impl->hwnd;
+    RemoveClipboardFormatListener(hwnd);
     impl->queue.Cancel();
     if (impl->session && impl->session->IsConnected()) impl->session->Disconnect();
     if (hwnd) DestroyWindow(hwnd);

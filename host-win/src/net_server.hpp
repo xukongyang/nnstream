@@ -26,6 +26,8 @@ struct ServerCallbacks {
     std::function<void(const nn::proto::MouseWheelPacket&)> on_mouse_wheel;
     std::function<void(const nn::proto::KeyEventPacket&)> on_key;
     std::function<void(const nn::proto::GamepadStatePacket&)> on_gamepad;
+    // Clipboard text (UTF-8) sent by the client.
+    std::function<void(const std::string&)> on_clipboard_text;
 };
 
 class NetServer {
